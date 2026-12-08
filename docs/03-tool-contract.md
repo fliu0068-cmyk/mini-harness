@@ -1,0 +1,100 @@
+# 03 · 工具契约与幂等/恢复策略
+
+> 对应门禁：G0（解决 P0-2）  
+> 最后更新：2026-12-08
+
+---
+
+## 1. 核心原则（反过度承诺边界）
+
+1. **所有工具必须显式声明契约**，未注册契约的工具禁止执行。
+2. **严禁把所有工具包装成“可幂等”**，也**严禁把文件工具的 exactly-once 结论推广到任意外部或 Shell 工具**。
+3. **只有 `idempotent` 和 `keyed-idempotent` 两类工具承诺自动恢复下的「重复副作用 = 0」**；`unsafe` 工具在崩溃状态不明时只记录账本并标记 `unknown`，交由人工确认或手动补偿，绝不自动重放。
+
+---
+
+## 2. 工具副作用三分类
+
+| 分类 (`side_effect`) | 定义 | 典型工具 | 自动重放 | 恢复策略 |
+| :--- | :--- | :--- | :--- | :--- |
+| **`idempotent`** | 纯只读操作，执行 1 次与执行 N 次对外部世界状态完全无影响 | `read_file`、`glob`、`grep`、只读 HTTP GET | 允许 | 处于 `intent` 或 `unknown` 时均可安全重放 |
+| **`keyed-idempotent`** | 有状态写入，但可通过幂等键或目标状态哈希确定性判断“是否已生效” | `write_file`、`edit_file`、带 `Idempotency-Key` 的外部写 API | **受控重放**（先查账本/状态，再决定是否执行） | 1. 账本已有 `succeeded` → 直接返回缓存结果；<br>2. 处于 `unknown` → 先执行状态探测（verifier），已生效则补记 `succeeded` 不重复执行，未生效则重放 |
+| **`unsafe`** | 产生不可逆或难以自动探测的外部/系统副作用 | `bash`、发邮件、支付、无幂等键的 POST/DELETE | **禁止自动重放** | 处于 `intent`（未开始）可经确认后执行；一旦进入 `executing` 后崩溃转为 `unknown`，**强制挂起 `waiting_human`**，由人工确认结果或执行补偿 |
+
+---
+
+## 3. 统一工具契约 Schema
+
+每个注册进 `ToolRegistry` 的工具必须提供如下元数据：
+
+```python
+@dataclass(frozen=True)
+class ToolSpec:
+    name: str                                          # 唯一工具名
+    description: str                                   # 给模型看的简明描述（冻结在 tools_schema 中）
+    input_schema: dict                                 # JSON Schema（用于参数校验与发给 LLM）
+    side_effect: Literal["idempotent", "keyed-idempotent", "unsafe"]
+    supports_idempotency_key: bool                     # 是否支持幂等键探测/去重
+    compensatable: bool                                # 是否提供补偿处理器（如回滚备份）
+    timeout_s: float                                   # 单次执行硬超时（秒）
+    max_retries: int                                   # 仅针对瞬时错误（如网络/临时锁）的重试上限；unsafe 必须为 0
+```
+
+约束校验（注册期强校验）：
+- `side_effect == "unsafe"` 时，`max_retries` 必须为 `0`，否则注册直接报错；
+- `side_effect == "keyed-idempotent"` 时，`supports_idempotency_key` 必须为 `True`，且必须绑定一个 `probe(args, expected_meta) -> ProbeResult` 探测函数（用于崩溃点 4/5 恢复判定）。
+
+---
+
+## 4. 幂等键（`idempotency_key`）生成规范
+
+```text
+canonical_args   = json.dumps(args, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+idempotency_key  = sha256(f"{session_id}|{turn_id}|{tool_use_id}|{tool_name}|{canonical_args}")
+```
+
+设计要点：
+- **包含 `turn_id` 与 `tool_use_id`**：
+  - 同一轮、同一次 `tool_use_id` 在崩溃恢复或重试时，算出**完全相同的 `idempotency_key`**，命中 `tool_calls` 账本实现去重；
+  - 如果模型在**后续不同轮次**主动再次修改同一文件，会产生新的 `turn_id` 和 `tool_use_id`，不会错误命中旧轮次的结果。
+- `tool_calls` 表对 `(session_id, idempotency_key)` 建 `UNIQUE` 约束，数据库层兜底防重复插入。
+
+---
+
+## 5. 内置工具契约清单
+
+| 工具名 | `side_effect` | `supports_idempotency_key` | `compensatable` | `timeout_s` | `max_retries` | 崩溃点 4/5 (`unknown`) 探测与恢复细节 |
+| :--- | :--- | :---: | :---: | :---: | :---: | :--- |
+| `read_file` | `idempotent` | False | False | 10s | 1 | 无副作用，直接重放 |
+| `glob` | `idempotent` | False | False | 10s | 1 | 无副作用，直接重放 |
+| `grep` | `idempotent` | False | False | 15s | 1 | 无副作用，直接重放 |
+| `write_file` | `keyed-idempotent` | True | True（写前留 `.bak` 快照） | 15s | 1 | 采用“写临时文件 + `os.replace` 原子替换”；恢复探测比对目标文件当前 SHA-256 与预期写入内容 SHA-256：一致即补记 `succeeded`，不一致则重放 |
+| `edit_file` | `keyed-idempotent` | True | True（写前留 `.bak` 快照） | 15s | 1 | 写前记录原文件哈希 `before_hash` 与预期替换后哈希 `after_hash`；恢复探测若当前文件哈希 == `after_hash` 则补记 `succeeded`（不重复替换），若 == `before_hash` 则安全重放；若都不匹配（被外部篡改）则标 `failed` 交人工 |
+| `bash` | `unsafe` | False | False | 60s | 0 | 崩溃后无法保证命令未产生外部/文件系统副作用，**一律标 `unknown` 并挂起 `waiting_human`**，人工核对后输入 `mark-succeeded / mark-failed / retry` |
+
+> 说明：v0.4 并发限流引入的后台命令执行（`bash_background`）沿用 `unsafe` 契约，不自动重放。
+
+---
+
+## 6. Hooks 与工具契约的联动规则（P1-3 / P1-4）
+
+1. **`PreToolUse`（策略与权限拦截）**：
+   - 在 TX-5（进入 `executing`）**之前**执行；
+   - 被策略（如越界路径、黑名单命令）或用户明确拒绝时，走 TX-4 写入 `status = blocked_by_hook` 与 `permission_decision = deny_policy | deny_user`；
+   - **恢复规则**：恢复扫描到 `blocked_by_hook` 时，直接把已落库的拒绝消息作为 `tool_result` 返还给模型，绝不绕过权限重跑。
+2. **`PostToolUse`（指标、脱敏与大输出外置）**：
+   - 在工具执行成功之后运行；
+   - 若 `PostToolUse` 钩子自身抛异常（如外置写盘失败或日志异常），记录 `events(error)` 并回退为安全截断文本，**绝不把已成功的工具误标为 `failed` 触发重复执行**。
+
+---
+
+## 7. `unsafe` 工具人工确认 / 补偿流程
+
+当 `resume(session_id)` 发现 `tool_calls` 中存在 `status = unknown` 且 `side_effect = unsafe` 的记录时：
+1. 停止当前 `Turn` 推进，将 `turn.status` 与 `session.status` 置为 `waiting_human`；
+2. CLI 打印完整上下文：`call_id`、`tool_name`、`args_json`、`started_at`；
+3. 等待用户通过显式子命令决议：
+   - `mini-harness resolve <session_id> <call_id> --as succeeded --note "..."`：人工确认已执行，补录结果并继续；
+   - `mini-harness resolve <session_id> <call_id> --as failed --note "..."`：人工确认未生效或已手工回滚，以失败结果回报模型由其决定下一步；
+   - `mini-harness resolve <session_id> <call_id> --retry`：仅在用户明确签字确认可重跑时，创建新的尝试记录并执行。
+4. 所有人工决议均写入 `events(human_decision)`，保证可审计。
