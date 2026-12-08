@@ -442,6 +442,7 @@ G1 已通过。下一步：
 | 2026-12-08 | 执行 Agent 提交 `5946b0b`（修正 C1–C5 全部设计契约，未动 `src/`） | C1–C5 已补齐，待监管 Agent 复核 G0 完全通过（随后可按 §7 启动 v0.1 骨架） | 等监管复核 G0 或用户确认启动 G1（v0.1） |
 | 2026-12-08 | 监管复核 `5946b0b` + `79a6f3d` | **G0 通过（G0.PASS）**：C1–C5 已补齐；评分 8.5/10；可开始 v0.1 | 开 v0.1 骨架；G1 前不写完整 `context/`/`storage/` |
 | 2026-12-08 | 执行 Agent 提交 `69b9cae feat(v0.1): baseline harness gate: G1` | 监管复核：**G1 通过（G1.PASS）**；13 tests passed；mock/真实 smoke 通过；发现 5 个 Should/Could | 开 v0.2 cache-stable compaction；G2 前不动 storage |
+| 2026-12-08 | 执行 Agent 提交 `4d18d4c feat(v0.2): cache-stable compaction  gate: G2`（`feat/v0.2-cache-compaction`：三组上下文策略 + 原子外置 + 36 轮 benchmark + 20 项 pytest + 真实 API 多轮验证） | G2 交付物已提交，待监管 Agent 审阅（尚未通过；未动 `storage/`） | 等监管 Agent 审阅 G2 |
 
 ### 变更记录
 
@@ -458,7 +459,21 @@ G1 已通过。下一步：
 > 执行 Agent 在此记录：接受/拒绝/替代方案 + 证据。  
 > 只有 Must（Gate/安全不变量）必须满足；Should/Could 可以拒绝或替代。
 
-- 待执行 Agent 填写。
+- **回应 G1 审阅中的 5 项 Should/Could**：
+  1. **Python 版本口径（Should）**：接受统一口径——代码要求 `>=3.11`，本地实际开发与测试运行在 Python 3.12.16，两者兼容，后续 README 中注明 `Python 3.11+（实测 3.12）`。
+  2. **CLI `resume/resolve/stats --db` v0.1 占位（Should）**：接受——当前返回退出码 `2` 并明确提示在 v0.3（G3）接入 SQLite，v0.2 中 `--strategy` 已完整接通。
+  3. **真实 API 缓存字段兼容（Should）**：接受并已落地（`4d18d4c`）——`AnthropicLLMClient` 现同时支持 `cache_read_input_tokens` 与 DeepSeek 原生 `prompt_cache_hit_tokens` / `prompt_cache_miss_tokens` 回退，缺失时返回 `None`/`N/A`，绝不伪造。
+  4. **补 `verify_tool_pairs` / 成本计算 / 权限拒绝单测（Could）**：接受并已补齐（`tests/test_context_compaction.py`，总计 20 项单测全绿）。
+  5. **Hook deny list 为子串规则（Could）**：已知边界，保持文档透明声明，不夸大为沙箱安全边界。
+
+- **G2（v0.2 Cache-Stable Compaction）交付与实测证据（commit `4d18d4c`，分支 `feat/v0.2-cache-compaction`）**：
+  - **严格守界**：仅实现 `src/mini_harness/context/`（`ArtifactStore` + `FullHistoryStrategy` / `NaiveTruncateStrategy` / `CacheStableStrategy`）、`benchmarks/bench_v02_compaction.py` 与 `tests/test_context_compaction.py`；**未触碰 `storage/`**。
+  - **单测**：`PYTHONPATH=src:. pytest -v` → **20 passed in 0.44s**。
+  - **36 轮 × 3 策略 × 3 次中位数对照（Mock LCP，含 4 个大输出 + 1 次权限拒绝 + 3 次动态记忆 + Turn 1 硬约束校验）**：
+    - `full-history`：`median_in_tok=334,876` | `prefix_stable_rate=100.00%` | `cache_hit_rate=95.27%` | `cost=$0.013760` | `success=100%` | `broken_pairs=0`
+    - `naive-truncate`：`median_in_tok=89,437` | `prefix_stable_rate=54.29%` | `cache_hit_rate=33.52%` | `cost=$0.017879`（反升） | `success=0%`（丢早期约束） | `broken_pairs=0`
+    - `cache-stable`：`median_in_tok=66,312`（**-80.2%** vs full） | `prefix_stable_rate=100.00%` | `cache_hit_rate=95.04%` | `cost=$0.003078`（**-77.6%** vs full，**-82.8%** vs naive） | `success=100%` | `broken_pairs=0` | `artifacts=4`
+  - **真实 API 多轮验证（`--strategy cache-stable`）**：`turns=2 | status=completed | total_in=1313 | total_out=49 | prefix_stable_rate=100.00% | cache_hit_rate=68.24% | total_cost_usd=0.000162`。
 
 ---
 
