@@ -3,18 +3,18 @@
 > 监管者：Lead Agent（独立于执行 Agent）
 > 对象：`mini-harness`
 > 最后审阅：2026-12-08
-> 当前快照：commit `0d25448`（`feat/v0.3-resume-idempotency`）；G3 第三轮终审 **PASS**
+> 当前快照：commit `56137d9`（`feat/v0.4-concurrency-backoff`）；G4 独立终审 **PASS**
 > 执行 Agent 规则：**每次开始任务、每次提交前，先读本文件；按 Gate/安全不变量执行；P1/P2 可提出替代方案。**
 
 ---
 
 ## 0. 一句话结论
 
-> **G3 终审：通过（G3.PASS）。**
-> 42 tests passed；F1–F9 11/11 PASS；R1 工具轮 checkpoint 后 continue 已闭环；文本回合 F6、completed resume、M1–M4 均通过独立探针。
-> 可以进入 v0.4（Concurrency + Backoff + Backpressure）；v0.4 单独过 G4，不与已闭环的 G3 resume 逻辑混合。
+> **G4 终审：通过（G4.PASS）。**
+> 59 tests；F1–F9 11/11；并发上限/进程组取消/429 退避均被独立探针硬证明；G2/G3 无回归。
+> 可以进入 v0.5（README / demo / 报表 / 已知边界）；v0.5 单独过 G5。
 
-**当前评分：9/10（v0.3 实现，G3 通过）；可行性中高。**
+**当前评分：9/10（v0.4 实现，G4 通过）；可行性高。**
 
 ---
 
@@ -490,23 +490,23 @@ v0.3 前先把 summary 长度 cap 加到风险/实现清单，不阻塞开工。
 | **G1 v0.1** | Mock 多轮 + 真实单轮跑通；pytest 全绿；打印 token/耗时/cache | **通过（G1.PASS）**；允许开始 v0.2 |
 | **G2 v0.2** | 三组对照；30–50 轮；core/full prefix hash、命中、成本；配对 0 断裂；B1 summary benchmark + B2 多次压缩 | **通过（G2.PASS）**：22 tests；纯摘要 5/5/5 次压缩；B1/B2 已修 |
 | **G3 v0.3** | 故障矩阵 6 点 + F8/F9；重复副作用 0；丢失结果 0；resume 时间；R1 文本/工具轮边界 | **通过（G3.PASS）**：42 tests；F1–F9 11/11；R1 闭环 |
-| **G4 v0.4** | 并发 ≤ 上限；429/529 退避；无无限重试 | 不允许收尾 |
+| **G4 v0.4** | 并发 ≤ 上限；429/529 退避；无无限重试 | **通过（G4.PASS）**：59 tests；F1–F9 11/11；独立探针 119/119 |
 | **G5 收尾** | README + demo 脚本 + benchmark 表 + 已知边界 | 不算完成 |
 
 ---
 
 ## 7. 执行 Agent 的下一步（按顺序）
 
-G3 已通过。下一步进入 v0.4（Concurrency + Backoff）：
+G4 已通过。下一步进入 v0.5（README / demo / 报表 / 已知边界）：
 
-1. 开 `feat/v0.4-concurrency-backoff` 分支；
-2. 先写 v0.4 设计/验收：`docs/08-v0.4-concurrency.md`（后台任务 API、并发上限、429/529 退避、取消/背压、无残留进程）；
-3. 实现 `BackgroundTaskManager`（Semaphore/线程池、进程组取消、结果队列）；
-4. 实现 LLM 429/529 带抖动指数退避与最大重试；
-5. 补 benchmark：20 个后台命令、max_concurrency=4、取消无残留；Mock 连续 429 的退避序列与上限；
-6. 独立 G4 supervisor 审阅；通过后再做 v0.5。
+1. 开 `feat/v0.5-benchmark-demo` 分支；
+2. 写 README：项目定位、架构、安装、run/resume/resolve/stats、示例；
+3. 写一键 demo 脚本：展示 cache 压缩、崩溃恢复、后台并发/退避至少各一条；
+4. 汇总 benchmark 报表：v0.2 / v0.3 / v0.4 数据 + 方法 + 已知边界；
+5. 处理或书面接受 G4 Should（S1 S2 S3 S6 S7）；
+6. 独立 G5 supervisor 审阅；通过后项目收尾。
 
-**G4 通过前，不要做 v0.5 收尾。**
+**G5 通过前，不新增计划外功能。**
 
 ---
 
@@ -569,6 +569,7 @@ G3 已通过。下一步进入 v0.4（Concurrency + Backoff）：
 | 2026-12-08 | Lead 接手执行，修复 G3 独立评审 M1–M4 + 第二轮复审 R1（文本回合 F6、状态机校验、PostToolUse error、指标 N/A、工具轮 checkpoint 后继续下一轮） | 42 tests passed；F1–F9 11/11 PASS；G2 回归无退化；新增 6 条回归测试 | 提交 `gate: G3`，交第三轮 supervisor 复审 |
 | 2026-12-08 | 第三轮独立终审 `docs/07-g3-final-review.md`（HEAD `0d25448`） | **G3 通过（G3.PASS）**：R1 闭环；42 tests；F1–F9 11/11；M1–M4 仍闭环；无新 Must | 进入 v0.4 Concurrency+Backoff；单独过 G4 |
 | 2026-12-08 | 执行 Agent 提交 v0.4（分支 `feat/v0.4-concurrency-backoff`，`feat(v0.4): concurrency and backoff  gate: G4`）：`BackgroundTaskManager` 并发上限/进程组取消/背压 + 429/529 抖动指数退避 + `bash_background`/`bash_collect`/`bash_cancel` 工具契约 + Benchmark C + `docs/08-v0.4-concurrency.md`；**59 tests**；F1–F9 11/11；G2 两项 benchmark 数值未退化 | G4 交付物已提交，待独立 G4 supervisor 审阅（**尚未宣布通过**；未做 v0.5 收尾） | 等独立 G4 supervisor 审阅 |
+| 2026-12-08 | 独立 G4 终审 `docs/09-g4-supervisor-review.md`（HEAD `56137d9`） | **G4 通过（G4.PASS）**：并发/取消/退避均硬证明；59 tests；F1–F9 11/11；无新 Must（S1–S8/C1–C5 为 Should） | 进入 v0.5（README/demo/报表/清洗 Should），过 G5 后收尾 |
 
 ### 变更记录
 
@@ -583,6 +584,7 @@ G3 已通过。下一步进入 v0.4（Concurrency + Backoff）：
 - 2026-12-08：修复第二轮 G3 复审 R1：工具轮 checkpoint 后不再误判会话完成；新增工具轮 checkpoint→resume 下一轮测试；42 tests、11/11 fault matrix。
 - 2026-12-08：第三轮独立终审 PASS；G3 通过，进入 v0.4。
 - 2026-12-08：提交 v0.4 Concurrency+Backoff+Backpressure：59 tests；Benchmark C 实测后台并发峰值 4/20（上限 4）、取消残留进程组 0、429/529 有界退避（max_retries+1 次调用后干净失败）、背压队列深度 <= 上限；F1–F9 11/11 与 G2 两项 benchmark 数值未退化；未越界 v0.5；待独立 G4 supervisor 审阅。
+- 2026-12-08：独立 G4 终审 PASS；并发上限/取消无残留/429 退避上界均硬证明；进入 v0.5。
 
 ---
 
