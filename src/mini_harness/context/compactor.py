@@ -1,0 +1,327 @@
+"""Context management strategies: full-history, naive-truncate, and cache-stable."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Protocol
+
+from mini_harness.context.artifacts import ArtifactPointer, ArtifactStore
+from mini_harness.types import canonical_json
+
+
+def estimate_messages_tokens(messages: list[dict[str, Any]]) -> int:
+    """Fast deterministic token estimator (~4 UTF-8 bytes per token)."""
+    total_bytes = sum(len(canonical_json(m).encode("utf-8")) for m in messages)
+    return max(1, total_bytes // 4) if total_bytes > 0 else 0
+
+
+@dataclass(frozen=True)
+class PreparedContext:
+    system_prompt: str
+    pinned_messages: list[dict[str, Any]]
+    stable_history: list[dict[str, Any]]
+    messages: list[dict[str, Any]]
+    compacted_this_turn: bool = False
+
+
+@dataclass
+class CompactionStats:
+    compaction_count: int = 0
+    externalized_count: int = 0
+    artifacts: list[ArtifactPointer] = field(default_factory=list)
+
+
+class ContextStrategy(Protocol):
+    name: str
+    stats: CompactionStats
+
+    def process_tool_result(
+        self,
+        session_id: str,
+        call_id: str,
+        tool_name: str,
+        content: str,
+        blocked: bool = False,
+    ) -> str: ...
+
+    def prepare(
+        self,
+        base_system_prompt: str,
+        pinned_messages: list[dict[str, Any]],
+        history: list[dict[str, Any]],
+        memory_note: str | None = None,
+    ) -> PreparedContext: ...
+
+
+class FullHistoryStrategy:
+    """Baseline 1: keep all messages and full tool results untouched."""
+
+    name = "full-history"
+
+    def __init__(self) -> None:
+        self.stats = CompactionStats()
+
+    def process_tool_result(
+        self,
+        session_id: str,
+        call_id: str,
+        tool_name: str,
+        content: str,
+        blocked: bool = False,
+    ) -> str:
+        return content
+
+    def prepare(
+        self,
+        base_system_prompt: str,
+        pinned_messages: list[dict[str, Any]],
+        history: list[dict[str, Any]],
+        memory_note: str | None = None,
+    ) -> PreparedContext:
+        msgs = list(pinned_messages) + list(history)
+        if memory_note:
+            msgs.append({"role": "user", "content": f"[Memory Note] {memory_note}"})
+        return PreparedContext(
+            system_prompt=base_system_prompt,
+            pinned_messages=list(pinned_messages),
+            stable_history=list(history),
+            messages=msgs,
+            compacted_this_turn=False,
+        )
+
+
+def _split_atomic_turns(messages: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """Group messages into atomic units so assistant(tool_use)+user(tool_result) are never split."""
+    groups: list[list[dict[str, Any]]] = []
+    idx = 0
+    n = len(messages)
+    while idx < n:
+        msg = messages[idx]
+        if (
+            msg.get("role") == "assistant"
+            and isinstance(msg.get("content"), list)
+            and any(isinstance(b, dict) and b.get("type") == "tool_use" for b in msg["content"])
+            and idx + 1 < n
+            and messages[idx + 1].get("role") == "user"
+            and isinstance(messages[idx + 1].get("content"), list)
+        ):
+            groups.append([msg, messages[idx + 1]])
+            idx += 2
+        else:
+            groups.append([msg])
+            idx += 1
+    return groups
+
+
+def _is_blocked_group(group: list[dict[str, Any]]) -> bool:
+    for msg in group:
+        content = msg.get("content")
+        if isinstance(content, list):
+            for block in content:
+                if isinstance(block, dict) and block.get("type") == "tool_result":
+                    text = str(block.get("content", ""))
+                    if "Permission denied" in text or "blocked_by_hook" in text:
+                        return True
+    return False
+
+
+class NaiveTruncateStrategy:
+    """Baseline 2: naive sliding-window head truncation + system-prompt memory injection.
+
+    This intentionally models common naive context hacks:
+    - Injecting dynamic memory into system_prompt (mutates core prefix)
+    - Dropping oldest messages (including early pinned constraints) from the head when over budget
+    """
+
+    name = "naive-truncate"
+
+    def __init__(self, max_tokens: int = 3500) -> None:
+        self.max_tokens = max_tokens
+        self.stats = CompactionStats()
+
+    def process_tool_result(
+        self,
+        session_id: str,
+        call_id: str,
+        tool_name: str,
+        content: str,
+        blocked: bool = False,
+    ) -> str:
+        return content
+
+    def prepare(
+        self,
+        base_system_prompt: str,
+        pinned_messages: list[dict[str, Any]],
+        history: list[dict[str, Any]],
+        memory_note: str | None = None,
+    ) -> PreparedContext:
+        system = base_system_prompt
+        if memory_note:
+            # Naive anti-pattern: mutating system_prompt destroys prompt cache prefix.
+            system = f"{base_system_prompt}\n[Injected Memory]: {memory_note}"
+
+        all_msgs = list(pinned_messages) + list(history)
+        groups = _split_atomic_turns(all_msgs)
+        compacted = False
+        while len(groups) > 2 and estimate_messages_tokens([m for g in groups for m in g]) > self.max_tokens:
+            groups.pop(0)
+            compacted = True
+
+        kept = [m for g in groups for m in g]
+        if compacted:
+            self.stats.compaction_count += 1
+
+        # After head truncation, pinned_messages may have been dropped; report actual head.
+        actual_pinned = kept[: len(pinned_messages)] if kept else []
+        actual_history = kept[len(actual_pinned) :]
+        return PreparedContext(
+            system_prompt=system,
+            pinned_messages=actual_pinned,
+            stable_history=actual_history,
+            messages=kept,
+            compacted_this_turn=compacted,
+        )
+
+
+class CacheStableStrategy:
+    """Highlight 1: Cache-Stable Context Compaction (docs/02 §6).
+
+    Invariants:
+    1. core_prefix = system_prompt + sorted tools + pinned_messages is NEVER mutated.
+    2. Oversized tool results (> artifact_threshold_chars) are externalized atomically
+       before entering stable_history, preventing later retroactive edits.
+    3. Dynamic memory notes are appended ONLY in dynamic_tail (never in system or middle).
+    4. When estimated tokens exceed soft_token_threshold, older turns beyond keep_recent_turns
+       are folded into a compact structured summary while preserving all tool_use/tool_result
+       pairs (0 broken pairs) and all blocked_by_hook permission denials.
+    """
+
+    name = "cache-stable"
+
+    def __init__(
+        self,
+        artifacts_dir: Path,
+        artifact_threshold_chars: int = 4000,
+        soft_token_threshold: int = 6000,
+        keep_recent_turns: int = 3,
+    ) -> None:
+        self.artifact_store = ArtifactStore(artifacts_dir)
+        self.artifact_threshold_chars = artifact_threshold_chars
+        self.soft_token_threshold = soft_token_threshold
+        self.keep_recent_turns = keep_recent_turns
+        self.stats = CompactionStats()
+        self._compacted_summary_messages: list[dict[str, Any]] = []
+        self._compacted_history_watermark: int = 0
+        self._preserved_denials: list[str] = []
+
+    def process_tool_result(
+        self,
+        session_id: str,
+        call_id: str,
+        tool_name: str,
+        content: str,
+        blocked: bool = False,
+    ) -> str:
+        # Never hide or truncate permission denial results.
+        if blocked or len(content) <= self.artifact_threshold_chars:
+            return content
+        ptr = self.artifact_store.externalize(session_id, call_id, content)
+        self.stats.externalized_count += 1
+        self.stats.artifacts.append(ptr)
+        return ptr.format_pointer()
+
+    def _summarize_groups(self, groups: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
+        lines: list[str] = []
+        for idx, group in enumerate(groups, start=1):
+            if _is_blocked_group(group):
+                for msg in group:
+                    if isinstance(msg.get("content"), list):
+                        for b in msg["content"]:
+                            if isinstance(b, dict) and b.get("type") == "tool_result":
+                                denial_text = str(b.get("content", ""))[:200]
+                                if denial_text not in self._preserved_denials:
+                                    self._preserved_denials.append(denial_text)
+            tools_in_group: list[str] = []
+            text_snippet = ""
+            for msg in group:
+                c = msg.get("content")
+                if isinstance(c, str) and not text_snippet:
+                    text_snippet = c[:120]
+                elif isinstance(c, list):
+                    for b in c:
+                        if isinstance(b, dict) and b.get("type") == "tool_use":
+                            tools_in_group.append(str(b.get("name", "tool")))
+                        elif isinstance(b, dict) and b.get("type") == "text" and not text_snippet:
+                            text_snippet = str(b.get("text", ""))[:120]
+            if tools_in_group:
+                lines.append(f"- Step {idx}: called {','.join(tools_in_group)}")
+            elif text_snippet:
+                lines.append(f"- Step {idx}: {text_snippet}")
+
+        summary_body = "[Compacted Earlier Turns Summary]\n" + "\n".join(lines[-20:])
+        if self._preserved_denials:
+            summary_body += "\n[Preserved Permission Denials (DO NOT RETRY)]\n" + "\n".join(
+                f"- {d}" for d in self._preserved_denials
+            )
+        return [{"role": "user", "content": summary_body}]
+
+    def prepare(
+        self,
+        base_system_prompt: str,
+        pinned_messages: list[dict[str, Any]],
+        history: list[dict[str, Any]],
+        memory_note: str | None = None,
+    ) -> PreparedContext:
+        active_history = history[self._compacted_history_watermark :]
+        current_stable = list(self._compacted_summary_messages) + list(active_history)
+        candidate = list(pinned_messages) + current_stable
+
+        compacted = False
+        if estimate_messages_tokens(candidate) > self.soft_token_threshold:
+            groups = _split_atomic_turns(active_history)
+            if len(groups) > self.keep_recent_turns:
+                to_fold = groups[: -self.keep_recent_turns]
+                folded_msg_count = sum(len(g) for g in to_fold)
+                self._compacted_summary_messages = self._summarize_groups(to_fold)
+                self._compacted_history_watermark += folded_msg_count
+                active_history = history[self._compacted_history_watermark :]
+                current_stable = list(self._compacted_summary_messages) + list(active_history)
+                compacted = True
+                self.stats.compaction_count += 1
+
+        messages = list(pinned_messages) + current_stable
+        if memory_note:
+            # Append-only in dynamic_tail: never touches core_prefix or stable_history.
+            messages.append({"role": "user", "content": f"[Dynamic Tail Memory] {memory_note}"})
+
+        return PreparedContext(
+            system_prompt=base_system_prompt,
+            pinned_messages=list(pinned_messages),
+            stable_history=current_stable,
+            messages=messages,
+            compacted_this_turn=compacted,
+        )
+
+
+def build_context_strategy(
+    strategy_name: str,
+    artifacts_dir: Path,
+    artifact_threshold_chars: int = 4000,
+    soft_token_threshold: int = 6000,
+    keep_recent_turns: int = 3,
+    naive_max_tokens: int = 3500,
+) -> ContextStrategy:
+    if strategy_name == "full-history":
+        return FullHistoryStrategy()
+    if strategy_name == "naive-truncate":
+        return NaiveTruncateStrategy(max_tokens=naive_max_tokens)
+    if strategy_name == "cache-stable":
+        return CacheStableStrategy(
+            artifacts_dir=artifacts_dir,
+            artifact_threshold_chars=artifact_threshold_chars,
+            soft_token_threshold=soft_token_threshold,
+            keep_recent_turns=keep_recent_turns,
+        )
+    raise ValueError(f"Unknown context strategy: {strategy_name}")

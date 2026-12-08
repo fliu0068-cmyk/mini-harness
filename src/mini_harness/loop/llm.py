@@ -183,10 +183,17 @@ class AnthropicLLMClient:
         out_tok = int(getattr(usage_obj, "output_tokens", 0) or 0)
         raw_hit = getattr(usage_obj, "cache_read_input_tokens", None)
         raw_create = getattr(usage_obj, "cache_creation_input_tokens", None)
+        ds_hit = getattr(usage_obj, "prompt_cache_hit_tokens", None)
+        ds_miss = getattr(usage_obj, "prompt_cache_miss_tokens", None)
+
         if raw_hit is not None:
             cache_hit: int | None = int(raw_hit)
             # Total input tokens in Anthropic API = uncached input_tokens + cache_creation + cache_read
             miss_tok: int | None = in_tok + int(raw_create or 0)
+            total_in = cache_hit + miss_tok
+        elif ds_hit is not None:
+            cache_hit = int(ds_hit)
+            miss_tok = int(ds_miss) if ds_miss is not None else max(0, in_tok - cache_hit)
             total_in = cache_hit + miss_tok
         else:
             cache_hit = None

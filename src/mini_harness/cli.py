@@ -9,6 +9,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from mini_harness.context import build_context_strategy
 from mini_harness.hooks import HookManager, make_workspace_permission_hook
 from mini_harness.loop import AgentHarness, AnthropicLLMClient, MockLLMClient, ScriptedTurn
 from mini_harness.tools import ToolRegistry, register_builtin_tools
@@ -134,12 +135,17 @@ def main(argv: list[str] | None = None) -> int:
         hooks.on_pre_tool(make_workspace_permission_hook(workdir))
 
         llm = _default_mock_client() if args.mock else AnthropicLLMClient(model=args.model)
+        strategy = build_context_strategy(
+            strategy_name=args.strategy,
+            artifacts_dir=workdir / ".artifacts",
+        )
         harness = AgentHarness(
             llm=llm,
             tools=registry,
             hooks=hooks,
             max_turns=args.max_turns,
             on_turn_metrics=lambda m: print(format_turn_line(m)),
+            context_strategy=strategy,
         )
         summary = harness.run(args.prompt)
         print(format_summary_line(summary))

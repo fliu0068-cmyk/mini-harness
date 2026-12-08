@@ -1,0 +1,164 @@
+"""Unit and integration tests for v0.2 Cache-Stable Context Compaction (G2)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from benchmarks.bench_v02_compaction import run_benchmark
+from mini_harness.context import ArtifactStore, CacheStableStrategy, NaiveTruncateStrategy
+from mini_harness.hooks import HookManager, make_workspace_permission_hook
+from mini_harness.loop import AgentHarness, MockLLMClient, ScriptedTurn, verify_tool_pairs
+from mini_harness.tools import ToolRegistry, register_builtin_tools
+from mini_harness.types import PricingConfig, TokenUsage, ToolCallRequest, estimate_cost_usd
+
+
+def test_artifact_store_atomic_write_and_c2_pointer(tmp_path: Path) -> None:
+    store = ArtifactStore(tmp_path / ".artifacts", preview_chars=50)
+    big_text = "LOG_LINE_" + ("A" * 5000)
+    ptr = store.externalize("sess_c2", "call_01", big_text)
+
+    saved = Path(ptr.path)
+    assert saved.exists()
+    assert saved.read_text(encoding="utf-8") == big_text
+    assert ptr.bytes_len == len(big_text.encode("utf-8"))
+    assert len(ptr.sha256) == 64
+
+    formatted = ptr.format_pointer()
+    assert f"path={ptr.path}" in formatted
+    assert f"bytes={ptr.bytes_len}" in formatted
+    assert f"sha256={ptr.sha256}" in formatted
+    assert "[truncated]" in formatted
+
+
+def test_cache_stable_externalizes_large_output_and_preserves_blocked_denial(tmp_path: Path) -> None:
+    strategy = CacheStableStrategy(
+        artifacts_dir=tmp_path / ".artifacts",
+        artifact_threshold_chars=200,
+        soft_token_threshold=120,
+        keep_recent_turns=1,
+    )
+    large_out = "X" * 500
+    pointer = strategy.process_tool_result("sess_1", "call_big", "read_file", large_out, blocked=False)
+    assert "[ARTIFACT_EXTERNALIZED" in pointer
+    assert strategy.stats.externalized_count == 1
+
+    # Blocked permission denial must never be externalized/hidden.
+    denied_msg = "Permission denied: " + ("Y" * 500)
+    kept_denial = strategy.process_tool_result("sess_1", "call_deny", "bash", denied_msg, blocked=True)
+    assert kept_denial == denied_msg
+
+
+def test_cache_stable_compaction_keeps_core_prefix_and_denials_and_zero_broken_pairs(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "big.txt").write_text("DATA_" * 1500, encoding="utf-8")
+    reg = ToolRegistry()
+    register_builtin_tools(reg, tmp_path)
+    hooks = HookManager()
+    hooks.on_pre_tool(make_workspace_permission_hook(tmp_path))
+
+    strategy = CacheStableStrategy(
+        artifacts_dir=tmp_path / ".artifacts",
+        artifact_threshold_chars=1000,
+        soft_token_threshold=180,
+        keep_recent_turns=2,
+    )
+    script = [
+        ScriptedTurn(tool_calls=[ToolCallRequest(id="t1", name="read_file", input={"path": "big.txt"})]),
+        ScriptedTurn(
+            tool_calls=[ToolCallRequest(id="t2", name="read_file", input={"path": "../../etc/passwd"})]
+        ),
+        ScriptedTurn(tool_calls=[ToolCallRequest(id="t3", name="glob", input={"pattern": "*.txt"})]),
+        ScriptedTurn(tool_calls=[ToolCallRequest(id="t4", name="glob", input={"pattern": "*.txt"})]),
+        ScriptedTurn(tool_calls=[ToolCallRequest(id="t5", name="glob", input={"pattern": "*.txt"})]),
+        ScriptedTurn(text="Finished cleanly."),
+    ]
+    llm = MockLLMClient(script)
+    harness = AgentHarness(
+        llm=llm,
+        tools=reg,
+        hooks=hooks,
+        context_strategy=strategy,
+        memory_provider=lambda turn: f"tail-memory-{turn}" if turn == 4 else None,
+    )
+    summary = harness.run("Early pinned goal: preserve safety.")
+
+    assert summary.status == "completed"
+    assert summary.prefix_stable_rate == 1.0
+    assert summary.pair_broken_count == 0
+    assert strategy.stats.externalized_count == 1
+    assert strategy.stats.compaction_count >= 1
+    # Permission denial from turn 2 must survive compaction into later requests.
+    last_req_text = "\n".join(str(m.get("content", "")) for m in llm.recorded_requests[-1].messages)
+    assert "Permission denied" in last_req_text
+
+
+def test_v02_36_turn_three_way_benchmark_invariants() -> None:
+    results = {r.strategy: r for r in run_benchmark(runs_per_strategy=3)}
+    full = results["full-history"]
+    naive = results["naive-truncate"]
+    stable = results["cache-stable"]
+
+    assert full.turns == 36
+    assert naive.turns == 36
+    assert stable.turns == 36
+
+    # Must: pair_broken_count == 0
+    assert stable.broken_pairs == 0
+    # Must: task_success_rate >= full-history baseline (naive loses early constraint!)
+    assert stable.success_rate == 1.0
+    assert stable.success_rate >= full.success_rate
+    assert naive.success_rate < stable.success_rate
+    # Must: total_input_tokens clearly lower than full-history
+    assert stable.median_in_tok < full.median_in_tok * 0.5
+    # Must: prefix_stable_rate and cache_hit_rate clearly higher than naive-truncate
+    assert stable.median_prefix_stable_rate == 1.0
+    assert stable.median_prefix_stable_rate > naive.median_prefix_stable_rate
+    assert stable.median_cache_hit_rate is not None and naive.median_cache_hit_rate is not None
+    assert stable.median_cache_hit_rate > naive.median_cache_hit_rate
+    # Must: estimated_input_cost lower than both full-history and naive-truncate
+    assert stable.median_cost_usd < full.median_cost_usd
+    assert stable.median_cost_usd < naive.median_cost_usd
+
+
+def test_cost_calculation_split_and_fallback() -> None:
+    pricing = PricingConfig(cache_hit_per_m=0.028, cache_miss_per_m=0.28, output_per_m=0.42)
+    split_usage = TokenUsage(input_tokens=1000, output_tokens=500, cache_hit_tokens=800, cache_miss_tokens=200)
+    expected_split = round((800 / 1e6) * 0.028 + (200 / 1e6) * 0.28 + (500 / 1e6) * 0.42, 8)
+    assert estimate_cost_usd(split_usage, pricing) == expected_split
+
+    no_cache_usage = TokenUsage(input_tokens=1000, output_tokens=500, cache_hit_tokens=None, cache_miss_tokens=None)
+    expected_fallback = round((1000 / 1e6) * 0.28 + (500 / 1e6) * 0.42, 8)
+    assert estimate_cost_usd(no_cache_usage, pricing) == expected_fallback
+
+
+def test_verify_tool_pairs_multiple_failure_modes() -> None:
+    # Trailing tool_use with no following message
+    assert verify_tool_pairs([{"role": "assistant", "content": [{"type": "tool_use", "id": "u1"}]}]) == 1
+    # Next message is plain text instead of tool_result list
+    assert (
+        verify_tool_pairs(
+            [
+                {"role": "assistant", "content": [{"type": "tool_use", "id": "u1"}]},
+                {"role": "user", "content": "plain text"},
+            ]
+        )
+        == 1
+    )
+    # Matching pair passes cleanly
+    assert (
+        verify_tool_pairs(
+            [
+                {"role": "assistant", "content": [{"type": "tool_use", "id": "u1"}]},
+                {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "u1", "content": "ok"}]},
+            ]
+        )
+        == 0
+    )
+
+
+def test_naive_truncate_mutates_system_prompt_on_memory_injection() -> None:
+    naive = NaiveTruncateStrategy(max_tokens=200)
+    p1 = naive.prepare("SYS", [{"role": "user", "content": "goal"}], [], memory_note=None)
+    p2 = naive.prepare("SYS", [{"role": "user", "content": "goal"}], [], memory_note="mem1")
+    assert p1.system_prompt != p2.system_prompt
