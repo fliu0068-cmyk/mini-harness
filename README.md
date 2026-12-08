@@ -18,6 +18,8 @@
 
 ## 快速开始
 
+需要 Python 3.11+（当前 CI 覆盖 3.11 / 3.12）。
+
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install -e ".[dev]"
@@ -30,6 +32,10 @@ python3 -m venv .venv
 
 # 测试
 PYTHONPATH=src:. .venv/bin/pytest -q
+
+# 构建 wheel 并安装验证（可选）
+.venv/bin/python -m build
+.venv/bin/pip install --force-reinstall dist/*.whl
 ```
 
 Demo 会依次展示：
@@ -63,7 +69,7 @@ Demo 会依次展示：
 - 先写 intent，再执行，再写 result；
 - `unsafe` 工具崩溃/超时后只挂起 `waiting_human`，不自动重放。
 
-F1–F9 故障注入（11 个用例）11/11 通过；文件工具重复副作用 0，丢失结果 0。
+F1–F9 故障注入（11 个用例）11/11 通过；按已测量/行为断言，文件工具重复副作用 0，丢失结果 0。
 
 v0.6 另加**真实进程级崩溃**证据：真实 `SIGKILL` worker + 新 OS 进程 `cli resume`，
 F5/F4c/F6 三类边界 × 5 次 = **15/15**，`dup=0 / lost=0 / orphan=0 / integrity ok`
