@@ -1,5 +1,9 @@
 # mini-harness
 
+[![ci](https://github.com/fliu0068-cmyk/mini-harness/actions/workflows/ci.yml/badge.svg)](https://github.com/fliu0068-cmyk/mini-harness/actions/workflows/ci.yml)
+![python](https://img.shields.io/badge/python-3.11%20%7C%203.12-blue)
+![version](https://img.shields.io/badge/version-0.6.0-blue)
+
 一个用 Python 写的轻量 Coding Agent 运行时，CLI 优先。
 
 它基于一个很小的 Agent 循环（参考 LCC 的教学实现），重点把三件工程问题做扎实：
@@ -17,6 +21,9 @@
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install -e ".[dev]"
+
+# 安装为 CLI（或先 pip install . 再直接调用）
+.venv/bin/mini-harness --version        # 0.6.0
 
 # 一条命令的确定性 demo（Mock，无网络/无 key）
 .venv/bin/python scripts/demo.py
@@ -58,11 +65,27 @@ Demo 会依次展示：
 
 F1–F9 故障注入（11 个用例）11/11 通过；文件工具重复副作用 0，丢失结果 0。
 
+v0.6 另加**真实进程级崩溃**证据：真实 `SIGKILL` worker + 新 OS 进程 `cli resume`，
+F5/F4c/F6 三类边界 × 5 次 = **15/15**，`dup=0 / lost=0 / orphan=0 / integrity ok`
+（`docs/16-v0.6-real-crash-evidence.md`）。
+
 ### 3. Bounded Concurrency + Backoff
 
 - `BackgroundTaskManager` 固定 worker 数 + 有界队列，并发不超过 `max_concurrency`；
 - 后台命令独立进程组，取消/超时杀整组；
 - 429/529 指数退避 + jitter，最大重试次数是硬上界，不会无限重试。
+
+## 为什么不直接用 Temporal / DBOS / LangGraph
+
+它们都是成熟的 durable execution / agent 框架；本项目**不是**新范式，也不宣称更好：
+
+- **Temporal**：独立编排服务 + workers，靠 Event History replay 恢复；
+- **DBOS**：库 + Postgres，从最后一个完成的 step 恢复；
+- **LangGraph**：checkpointer 在每个 super-step 保存 graph state，配合 `interrupt()`。
+
+本项目是单机 SQLite 的极小实现，只聚焦两件事：工具级副作用契约、prompt-cache-aware 压缩。
+生产/分布式场景应直接使用上述成熟方案。差异表、官方来源与 12 条面试问答见
+[`docs/15-comparison.md`](docs/15-comparison.md)。
 
 ## 常用命令
 
@@ -102,6 +125,8 @@ docs/                         设计、评测、评审与边界
 - 状态/事务：`docs/02-state-model.md`
 - 工具契约：`docs/03-tool-contract.md`
 - Benchmark：`docs/10-benchmark-report.md`
+- 对标定位：`docs/15-comparison.md`
+- 真实崩溃证据：`docs/16-v0.6-real-crash-evidence.md`
 - 最终评审：`docs/13-g5-final-review.md`
 
 ## 已知边界
@@ -115,5 +140,6 @@ docs/                         设计、评测、评审与边界
 
 ## 状态
 
-已完成 v0.5；66 个测试通过，demo 4/4 通过。  
+v0.6：67 个测试通过，demo 4/4，真实 SIGKILL 15/15，wheel 可安装（`pip install dist/*.whl`）。
+CI：GitHub Actions（Python 3.11 / 3.12）跑测试、demo、benchmark、wheel 构建与安装 smoke。
 这是一个学习/作品集项目，适合说明“我理解 Agent runtime 的哪些部分”，不代表生产可用。
