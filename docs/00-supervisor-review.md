@@ -3,18 +3,18 @@
 > 监管者：Lead Agent（独立于执行 Agent）
 > 对象：`mini-harness`
 > 最后审阅：2026-12-08
-> 当前快照：commit `56137d9`（`feat/v0.4-concurrency-backoff`）；G4 独立终审 **PASS**
+> 当前快照：commit `5336475`（`feat/v0.5-benchmark-demo`）；G5 最终确认 **PASS**
 > 执行 Agent 规则：**每次开始任务、每次提交前，先读本文件；按 Gate/安全不变量执行；P1/P2 可提出替代方案。**
 
 ---
 
 ## 0. 一句话结论
 
-> **G4 终审：通过（G4.PASS）。**
-> 59 tests；F1–F9 11/11；并发上限/进程组取消/429 退避均被独立探针硬证明；G2/G3 无回归。
-> 可以进入 v0.5（README / demo / 报表 / 已知边界）；v0.5 单独过 G5。
+> **G5 最终确认：通过（G5.PASS）。**
+> 66 tests；demo 4/4；M1–M4 全部闭环；G0–G5 全部通过独立评审。
+> 项目 v0.5 收尾完成，可对外展示；S6 口径为“部分补齐/书面接受”，不是“全部修复”。
 
-**当前评分：9/10（v0.4 实现，G4 通过）；可行性高。**
+**当前评分：9/10（v0.5 收尾，G5 通过）；可行性高。**
 
 ---
 
@@ -491,22 +491,18 @@ v0.3 前先把 summary 长度 cap 加到风险/实现清单，不阻塞开工。
 | **G2 v0.2** | 三组对照；30–50 轮；core/full prefix hash、命中、成本；配对 0 断裂；B1 summary benchmark + B2 多次压缩 | **通过（G2.PASS）**：22 tests；纯摘要 5/5/5 次压缩；B1/B2 已修 |
 | **G3 v0.3** | 故障矩阵 6 点 + F8/F9；重复副作用 0；丢失结果 0；resume 时间；R1 文本/工具轮边界 | **通过（G3.PASS）**：42 tests；F1–F9 11/11；R1 闭环 |
 | **G4 v0.4** | 并发 ≤ 上限；429/529 退避；无无限重试 | **通过（G4.PASS）**：59 tests；F1–F9 11/11；独立探针 119/119 |
-| **G5 收尾** | README + demo 脚本 + benchmark 表 + 已知边界 | 不算完成 |
+| **G5 收尾** | README + demo 脚本 + benchmark 表 + 已知边界 | **通过（G5.PASS）**：66 tests；demo 4/4；M1–M4 闭环 |
 
 ---
 
-## 7. 执行 Agent 的下一步（按顺序）
+## 7. 项目状态（v0.5 收尾）
 
-G4 已通过。下一步进入 v0.5（README / demo / 报表 / 已知边界）：
+G0–G5 全部通过。项目当前状态：
 
-1. 开 `feat/v0.5-benchmark-demo` 分支；
-2. 写 README：项目定位、架构、安装、run/resume/resolve/stats、示例；
-3. 写一键 demo 脚本：展示 cache 压缩、崩溃恢复、后台并发/退避至少各一条；
-4. 汇总 benchmark 报表：v0.2 / v0.3 / v0.4 数据 + 方法 + 已知边界；
-5. 处理或书面接受 G4 Should（S1 S2 S3 S6 S7）；
-6. 独立 G5 supervisor 审阅；通过后项目收尾。
-
-**G5 通过前，不新增计划外功能。**
+1. 主线亮点：cache-stable compaction、crash-consistent resume、bounded concurrency/backoff；
+2. 证据：66 tests、demo 4/4、v0.2/v0.3/v0.4 benchmark 归档；
+3. 对外展示：可用 README + `scripts/demo.py` + `docs/10-benchmark-report.md` + `docs/13-g5-final-review.md`；
+4. 不再新增计划外功能；后续只做维护/真实环境验证/面试材料。
 
 ---
 
@@ -570,6 +566,8 @@ G4 已通过。下一步进入 v0.5（README / demo / 报表 / 已知边界）�
 | 2026-12-08 | 第三轮独立终审 `docs/07-g3-final-review.md`（HEAD `0d25448`） | **G3 通过（G3.PASS）**：R1 闭环；42 tests；F1–F9 11/11；M1–M4 仍闭环；无新 Must | 进入 v0.4 Concurrency+Backoff；单独过 G4 |
 | 2026-12-08 | 执行 Agent 提交 v0.4（分支 `feat/v0.4-concurrency-backoff`，`feat(v0.4): concurrency and backoff  gate: G4`）：`BackgroundTaskManager` 并发上限/进程组取消/背压 + 429/529 抖动指数退避 + `bash_background`/`bash_collect`/`bash_cancel` 工具契约 + Benchmark C + `docs/08-v0.4-concurrency.md`；**59 tests**；F1–F9 11/11；G2 两项 benchmark 数值未退化 | G4 交付物已提交，待独立 G4 supervisor 审阅（**尚未宣布通过**；未做 v0.5 收尾） | 等独立 G4 supervisor 审阅 |
 | 2026-12-08 | 独立 G4 终审 `docs/09-g4-supervisor-review.md`（HEAD `56137d9`） | **G4 通过（G4.PASS）**：并发/取消/退避均硬证明；59 tests；F1–F9 11/11；无新 Must（S1–S8/C1–C5 为 Should） | 进入 v0.5（README/demo/报表/清洗 Should），过 G5 后收尾 |
+| 2026-12-08 | 执行 Agent 提交 v0.5（分支 `feat/v0.5-benchmark-demo`：`README.md`、`scripts/demo.py`、`docs/10-benchmark-report.md`、G4 Should 硬化 S1/S3/S4/S5、S6 部分补齐、S7/C1 + S2/S8 文案统一；**66 tests**；demo 4/4 PASS；v0.2/v0.3/v0.4 benchmark 未退化） | v0.5 交付物已提交，待独立 G5 supervisor 审阅 | 等独立 G5 supervisor 审阅；通过后项目收尾 |
+| 2026-12-08 | 独立 G5 终审 `docs/11`/`docs/12`/`docs/13`（HEAD `5336475` + 文档修订） | **G5 通过（G5.PASS）**：66 tests；demo 4/4；M1–M4 闭环；S6 口径为部分补齐/书面接受 | 项目 v0.5 收尾；可对外展示 |
 
 ### 变更记录
 
@@ -585,6 +583,7 @@ G4 已通过。下一步进入 v0.5（README / demo / 报表 / 已知边界）�
 - 2026-12-08：第三轮独立终审 PASS；G3 通过，进入 v0.4。
 - 2026-12-08：提交 v0.4 Concurrency+Backoff+Backpressure：59 tests；Benchmark C 实测后台并发峰值 4/20（上限 4）、取消残留进程组 0、429/529 有界退避（max_retries+1 次调用后干净失败）、背压队列深度 <= 上限；F1–F9 11/11 与 G2 两项 benchmark 数值未退化；未越界 v0.5；待独立 G4 supervisor 审阅。
 - 2026-12-08：独立 G4 终审 PASS；并发上限/取消无残留/429 退避上界均硬证明；进入 v0.5。
+- 2026-12-08：v0.5 收尾完成；独立 G5 三轮审阅后 PASS；66 tests、demo 4/4、M1–M4 闭环；S6 为部分补齐/书面接受；项目 v0.5 收尾。
 
 ---
 
@@ -631,10 +630,34 @@ G4 已通过。下一步进入 v0.5（README / demo / 报表 / 已知边界）�
   1. **并发上限（结构性，而非软检查）**：新增 `src/mini_harness/tools/background.py` 的 `BackgroundTaskManager`——固定 `max_concurrency` 个 worker 线程 + 有界 `queue.Queue(maxsize=max_pending)`；`submit` 满队列时按 `block`/`submit_timeout_s` 阻塞或抛 `BackpressureError`（背压）。benchmark 实测 20 个后台命令 / `max_concurrency=4`：manager 峰值活跃 **4**，子进程独立 START/END 日志重算峰值 **4**（均 `<=4`），20/20 成功。
   2. **进程组取消无残留**：每条命令 `start_new_session=True` 启动独立进程组，`cancel`/超时对整组 SIGTERM→SIGKILL 并 `wait()` 回收；排队任务取消后不再启动。benchmark 实测 4 个 `sleep 60` 取消后残留进程组 **0**、active worker **0**、取消延迟 0.005s；单测断言 `killpg(pgid, 0)` 全部 ESRCH。
   3. **工具契约**：`bash_background` 声明 `side_effect="unsafe"`、`max_retries=0`、`supports_idempotency_key=False`（单测直接断言），崩溃/超时沿用 `unknown → waiting_human` 且**不自动重放**；`bash_collect`（idempotent）、`bash_cancel`（unsafe, max_retries=0）配套。后台工具仅在显式传入 manager 时注册，未传入时旧工具 schema 不变。
-  4. **429/529 退避**：新增 `src/mini_harness/loop/retry.py` 的 `RetryPolicy` + `RetryingLLMClient`——指数退避 `min(max_delay, base*2^i)` + 默认 50% jitter，`max_retries` 为硬上界，`sleep`/`clock`/RNG 可注入；仅 429/529（及无 status_code 的 RateLimit/Overloaded 类名回退）可重试，其它错误立即抛出。benchmark 实测 `max_retries=5` 的 429/529 always-fail：provider calls **6**、retries **5**、最终干净失败（`exhausted=True`），sleep 序列落在 jitter 区间且不超 cap；529 失败 2 次后成功恢复。
+  4. **429/529 退避**：新增 `src/mini_harness/loop/retry.py` 的 `RetryPolicy` + `RetryingLLMClient`——指数退避 `min(max_delay, base*2^i)` + 默认 50% jitter，`max_retries` 为硬上界，`sleep`/`clock`/RNG 可注入；仅 429/529（以及无 status_code 时按类名回退的 `RateLimitError` / `OverloadedError` / `ServiceUnavailableError`，与 `docs/08` §2.3 一致）可重试，其它错误立即抛出。benchmark 实测 `max_retries=5` 的 429/529 always-fail：provider calls **6**、retries **5**、最终干净失败（`exhausted=True`），sleep 序列落在 jitter 区间且不超 cap；529 失败 2 次后成功恢复。
   5. **配置**：CLI `run`/`resume` 新增 `--max-concurrency`、`--max-pending`、`--llm-max-retries`、`--llm-base-delay`、`--llm-max-delay`、`--llm-jitter-ratio`；Mock 与真实 API 共用同一退避 wrapper。
   6. **验证证据**：`PYTHONPATH=src:. pytest -q` → **59 passed**（多次运行 2.93–3.13s；新增 17 条）；`benchmarks/bench_v04_concurrency_backoff.py` 报告存 `benchmarks/results/v04-concurrency-backoff-report.md`；**F1–F9 11/11 PASS**、`unsafe_auto_replays=0`、`avg_resume_ms≈1.5ms`；G2 综合与纯摘要 benchmark 数值与归档完全一致；未改 G3 resume 状态机、未改 `storage/`、未做 v0.5 收尾。
   7. **诚实边界**：后台任务是进程内资源，harness 自身被 SIGKILL 时 OS 层孤儿进程不在 v0.4 承诺范围；`bash_background(wait_s=0)` 的结果若无人 collect 会随进程退出丢失；退避只覆盖 429/529；详见 `docs/08` §4。
+
+- **G5（v0.5 README + Demo + Benchmark 汇总 + Should 硬化）交付证据（分支 `feat/v0.5-benchmark-demo`）**：
+  1. **README.md**：定位（LCC 启发、非原创框架）、架构、安装、`run/resume/resolve/stats`、3 个亮点、benchmark 摘要、已知边界、复现命令；明确"unsafe 工具不承诺 exactly-once / SIGKILL 孤儿进程 / 只重试 429-529 类错误 / Mock 与真实 API 边界 / 单机 SQLite"。
+  2. **一键 demo `scripts/demo.py`**：确定性 Mock、无网络、无 API key，约 1 秒、4/4 PASS：
+     - Section 1 复用归档 G2 36 轮三组对照（token/成本/cache hit/成功率/broken pairs）；
+     - Section 2 在 F5（tool 已执行、TX-6 未落库）注入崩溃，重启 resume，实测 `write_file` **执行 1 次**、`executing → succeeded`、`final_text=RESUME_DEMO_OK`；
+     - Section 3a `max_concurrency=3` 结构化并发上限（manager 计数与子进程日志双口径峰值均 3）、9/9 成功；
+     - Section 3b `max_retries=4` always-fail 429：provider calls=5、retries=4、jitter 带宽内、干净失败；
+     - 可选 `--real-smoke` 真实 API 单轮 smoke（缺凭据时 SKIP，不影响确定性 demo）。
+  3. **`docs/10-benchmark-report.md`**：汇总 v0.2 / v0.3 / v0.4 的方法、归档数字、v0.5 复跑证据、复现命令与诚实边界；数字均来自 `benchmarks/results/` 归档或本轮实跑，未估算、未伪造。
+  4. **G4 Should 处理**：
+     - **S1（已修）**：`BackgroundTaskManager.submit/shutdown` 增加 in-flight submit 计数 + lifecycle condition，shutdown 等待已通过 `_closed` 检查的 submit 完成入队后再 drain；新增确定性竞态回归测试。**旧提交对照**：同一测试在 v0.4 HEAD（`20da0cb`）代码树上稳定 `FAIL`（`task stranded in 'pending'`），当前树 `PASS`——证明测试真实覆盖该竞态而非"测试绿但漏洞仍在"。
+     - **S2（已修文案）**：`docs/00` §10.1 与 `docs/08` §2.3 统一为"429/529 + 无 status 时 RateLimit/Overloaded/ServiceUnavailable 类名回退"。
+     - **S3（已修）**：`bash_cancel` 在 bounded 时间内 `collect` 到终态后返回 `status=<final> cancel_requested=<bool>`，不再返回瞬时 `running`；新增单测。
+     - **S4（已修）**：背压拒绝的终态任务也会投递到完成通知队列，`wait_for_any` 可见；新增单测。
+     - **S5（已修）**：`_tasks` 与 `_completions` 受 `max_retained_tasks`（默认 10,000）约束，只淘汰最旧终态项；新增 `drain_completions()` 与 `stats()` 保留窗口指标；新增上限单测。
+     - **S6（部分补齐 / 书面接受）**：G4 的 S6 是“测试覆盖缺口”；v0.5 只补了 `shutdown` 后 `submit`、`bash_cancel` 终态输出 2 项 pytest；其余 4 项（超时残留、重复/终态 cancel、`bash_background`+SQLite 崩溃不重放、旧 schema 逐字节）由 G4 独立探针覆盖，未纳入 pytest，作为已知测试缺口接受。
+     - **S7（已修）**：benchmark A 与单测均硬断言 `peak == max_concurrency`（manager + 子进程日志双口径），串行回归会 FAIL。
+     - **S8（已修文档）**：`docs/08` §1.7 明确区分"工具调用级崩溃/超时（`unknown → waiting_human`）"与"后台任务自身 timeout（任务 `failed`，工具调用本身成功）"。
+     - **C1（已修）**：CLI `--max-concurrency/--max-pending/--llm-max-retries/--llm-base-delay/--llm-max-delay/--llm-jitter-ratio` 增加 argparse 校验，非法值 exit 2；新增测试。
+     - **C2/C4（书面接受，写入 README §9 第 7/10 项）**：墙钟仅 N/A 参考、`ToolSpec.timeout_s` 未被执行层使用。
+     - **C5（书面接受，写入 README §9 第 11 项）**：后台工具 schema description 非执行正确性问题；未注入 manager 时旧 schema 不变。
+  5. **回归证据**：仓库外旧树对照（`git archive 20da0cb` + 本轮 `tests/test_v05_hardening.py`）→ **6 failed / 1 passed**，S1/S3/S4/S5/C1 的回归测试在旧代码上确实失败，当前树全绿；`PYTHONPATH=src:. pytest -q` → **66 passed**（G4 时 59，新增 7 条 v0.5 hardening 回归）；`scripts/demo.py` → 4/4 PASS；`bench_v02_compaction`（48,192 tok / prefix 100% / hit 92.14% / cost 0.002696 / success 100% / broken 0）、`bench_v02_summary_compaction`（100,918 tok / prefix 100% / hit 79.52% / cost 0.008401 / compactions 5/5/5）、`bench_v03_fault_matrix`（11/11、unsafe replay 0、avg_resume_ms≈1.61、integrity ok）、`bench_v04_concurrency_backoff`（Overall PASS，peak 4==cap、residue 0、calls=6/retries=5）均与归档一致。
+  6. **未越界**：未改 G3 resume 状态机与 `storage/` 契约；v0.4 改动仅限 S1/S3/S4/S5 必需与 S6 部分测试补齐的 lifecycle/通知/保留/取消语义与 benchmark 硬断言；未新增计划外功能；**不自行宣布 G5 PASS**，交独立 G5 supervisor 审阅。
 
 ---
 

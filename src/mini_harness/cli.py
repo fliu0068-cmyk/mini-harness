@@ -128,15 +128,74 @@ def _with_retry(llm: LLMClient, args: argparse.Namespace) -> RetryingLLMClient:
     return RetryingLLMClient(llm, _retry_policy_from_args(args))
 
 
+def _positive_int(value: str) -> int:
+    try:
+        parsed = int(value)
+    except ValueError as exc:  # pragma: no cover - argparse renders this
+        raise argparse.ArgumentTypeError(f"expected an integer, got {value!r}") from exc
+    if parsed < 1:
+        raise argparse.ArgumentTypeError(f"must be >= 1, got {parsed}")
+    return parsed
+
+
+def _non_negative_int(value: str) -> int:
+    try:
+        parsed = int(value)
+    except ValueError as exc:  # pragma: no cover - argparse renders this
+        raise argparse.ArgumentTypeError(f"expected an integer, got {value!r}") from exc
+    if parsed < 0:
+        raise argparse.ArgumentTypeError(f"must be >= 0, got {parsed}")
+    return parsed
+
+
+def _positive_float(value: str) -> float:
+    try:
+        parsed = float(value)
+    except ValueError as exc:  # pragma: no cover - argparse renders this
+        raise argparse.ArgumentTypeError(f"expected a number, got {value!r}") from exc
+    if parsed <= 0:
+        raise argparse.ArgumentTypeError(f"must be > 0, got {parsed}")
+    return parsed
+
+
+def _ratio(value: str) -> float:
+    try:
+        parsed = float(value)
+    except ValueError as exc:  # pragma: no cover - argparse renders this
+        raise argparse.ArgumentTypeError(f"expected a number, got {value!r}") from exc
+    if not 0.0 <= parsed <= 1.0:
+        raise argparse.ArgumentTypeError(f"must be in [0, 1], got {parsed}")
+    return parsed
+
+
 def _add_v04_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
-        "--max-concurrency", type=int, default=4, help="Max simultaneously running background commands"
+        "--max-concurrency",
+        type=_positive_int,
+        default=4,
+        help="Max simultaneously running background commands",
     )
-    parser.add_argument("--max-pending", type=int, default=8, help="Bounded background queue size (backpressure)")
-    parser.add_argument("--llm-max-retries", type=int, default=4, help="Max 429/529 retries (0 disables)")
-    parser.add_argument("--llm-base-delay", type=float, default=0.5, help="Base backoff delay in seconds")
-    parser.add_argument("--llm-max-delay", type=float, default=8.0, help="Max backoff delay cap in seconds")
-    parser.add_argument("--llm-jitter-ratio", type=float, default=0.5, help="Jitter ratio in [0, 1]")
+    parser.add_argument(
+        "--max-pending",
+        type=_positive_int,
+        default=8,
+        help="Bounded background queue size (backpressure)",
+    )
+    parser.add_argument(
+        "--llm-max-retries",
+        type=_non_negative_int,
+        default=4,
+        help="Max 429/529 retries (0 disables)",
+    )
+    parser.add_argument(
+        "--llm-base-delay", type=_positive_float, default=0.5, help="Base backoff delay in seconds"
+    )
+    parser.add_argument(
+        "--llm-max-delay", type=_positive_float, default=8.0, help="Max backoff delay cap in seconds"
+    )
+    parser.add_argument(
+        "--llm-jitter-ratio", type=_ratio, default=0.5, help="Jitter ratio in [0, 1]"
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:

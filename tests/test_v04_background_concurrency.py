@@ -58,12 +58,16 @@ def test_twenty_background_commands_never_exceed_max_concurrency(tmp_path: Path)
         manager.collect_all(timeout=60)
 
         assert all(task.state is TaskState.SUCCEEDED for task in tasks), [t.state for t in tasks]
-        # Manager-side accounting and an independent child-process log must agree.
-        assert manager.peak_active <= 4
+        assert manager.peak_active == 4, (
+            "expected the manager to reach the configured concurrency cap, "
+            f"got {manager.peak_active}"
+        )
         peak, starts, ends = _log_peak(log)
         assert starts == 20 and ends == 20
         assert peak <= 4, f"observed {peak} concurrent child processes"
-        assert peak >= 2, "expected real overlap between background workers"
+        # A serial implementation would also satisfy `<= 4`; require real overlap
+        # at the configured cap so a concurrency regression fails loudly (S7).
+        assert peak == 4, f"expected real overlap at max_concurrency=4, observed {peak}"
         assert manager.active_count == 0
         assert manager.completed_count == 20
     finally:
