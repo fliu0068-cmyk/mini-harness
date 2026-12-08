@@ -568,6 +568,7 @@ G2 已通过。下一步进入 v0.3（Resume + Idempotency）：
 | 2026-12-08 | 监管复核 `4d18d4c` + `0dd0307` | **G2 打回（G2.FAIL）**：20 tests 与 benchmark 可复现；但 `cache-stable.compactions=0`，未测 summary compaction；重复压缩会覆盖旧摘要 | 先修 B1 summary benchmark + B2 多次压缩摘要合并，重提 `gate: G2` |
 | 2026-12-08 | 执行 Agent 提交 `235e3d9 feat(v0.2): fix summary compaction  gate: G2`（修 B1 纯摘要 36 轮基准 + B2 多次压缩累加不覆盖 + B3 真实 API 三组对照 + B4 压缩次数 min/med/max；22 passed） | G2 修复已提交，待监管 Agent 复核（尚未通过；未动 `storage/`） | 等监管 Agent 复核 G2 |
 | 2026-12-08 | 监管复核 `235e3d9` + `7c166b3` | **G2 通过（G2.PASS）**：22 tests；纯摘要 5/5/5 次压缩；B1/B2 已修；仅剩 summary cap Should | 进入 v0.3 Resume+Idempotency；先补 summary cap |
+| 2026-12-08 | 执行 Agent 提交 `caf8c69 feat(v0.3): crash-consistent resume  gate: G3`（`feat/v0.3-resume-idempotency`：SQLite 6 表 + WAL/TX-1..TX-7 + 状态机 + 幂等探测 + `resume/resolve/stats --db` + F1–F9 11/11 全过 + summary cap；36 passed） | G3 交付物已提交，待监管 Agent 审阅（尚未通过；未动 v0.4 并发限流） | 等监管 Agent 审阅 G3 |
 
 ### 变更记录
 
@@ -610,6 +611,15 @@ G2 已通过。下一步进入 v0.3（Resume + Idempotency）：
   3. **G2-B3（Should，真实 API 对照）**：新增 `bench_v02_compaction.py --real` 三组实时对照（5 轮含 3 个超大文件 + 动态记忆 + Turn 1 硬约束校验）：`full-history` (`40,744 tok / hit 66.92% / $0.004621 / 100%`) vs `naive-truncate` (`18,224 tok / hit 5.62% / $0.005040 / 0%`) vs `cache-stable` (`6,182 tok / hit 78.68% / $0.000603 / 100%`)；结果存档于 `benchmarks/results/v02-compaction-report.md`。
   4. **G2-B4（Could，compaction 统计口径）**：接受并改为报告 `min/med/max`。
   5. **回归验证**：`PYTHONPATH=src:. pytest -v` → **22 passed in 0.91s**，未动 `storage/`。
+
+- **G3（v0.3 Resume + Idempotency）交付与实测证据（commit `caf8c69`，分支 `feat/v0.3-resume-idempotency`）**：
+  1. **回应 G2 剩余 Should（summary 行数上限）**：接受并落地。`CacheStableStrategy` 增加 `max_summary_lines=60` 头尾保留 + 中间合并策略，新增单测 `test_summary_lines_capped_on_long_runs` 验证超长任务摘要有界且保留最早锚点与最新步骤。
+  2. **SQLite 单库持久化与事务边界**：实现 `src/mini_harness/storage/sqlite_store.py`（WAL + `synchronous=FULL` + `foreign_keys=ON`，6 张表完全对齐 `02-state-model.md`，TX-1..TX-7 均走 `BEGIN IMMEDIATE`，非法状态转移抛 `InvalidStateTransitionError`）。
+  3. **工具契约与幂等探测**：为 `write_file` / `edit_file` 绑定内容 SHA-256 探测函数；`bash` 超时显式抛 `TimeoutError` 并转 `unknown` + `waiting_human`，绝不自动重放；CLI `run --db` / `resume` / `resolve` / `stats --db` 全部替换 v0.1 占位并接通 SQLite。
+  4. **验证证据**：
+     - 全量单测：`PYTHONPATH=src:. pytest -v` → **36 passed in 1.13s**。
+     - F1–F9 故障注入矩阵（`benchmarks/bench_v03_fault_matrix.py`，报告存 `benchmarks/results/v03-fault-matrix-report.md`）：**11/11 PASS（100%）**，`dup_side_effects=0`，`unsafe_auto_replays=0`，`lost_results=0`，`avg_resume_ms=1.71ms`，全部用例 `PRAGMA integrity_check=ok`。
+  5. **严格守界**：未实现 v0.4 并发限流与 429 退避。
 
 ---
 
