@@ -3,18 +3,18 @@
 > 监管者：Lead Agent（独立于执行 Agent）
 > 对象：`mini-harness`
 > 最后审阅：2026-12-08
-> 当前快照：commit `79a6f3d`；`02/03/04` 已按 C1–C5 修正，**尚无实现代码**
+> 当前快照：commit `69b9cae`（`feat/v0.1-baseline`）；v0.1 已提交，G1 通过
 > 执行 Agent 规则：**每次开始任务、每次提交前，先读本文件；按 Gate/安全不变量执行；P1/P2 可提出替代方案。**
 
 ---
 
 ## 0. 一句话结论
 
-> **G0 设计门禁：通过（G0.PASS）。**
-> C1–C5 已补齐；文档质量 8.5/10，状态模型/工具契约/故障矩阵达到可开工程度。
-> 可以开始 v0.1 骨架；v0.2 前不要动 `context/` 实现。
+> **G1 通过（G1.PASS）。**
+> v0.1 基线已跑通：13 tests passed；真实单轮 smoke `SMOKE_OK`；Mock 多轮与 CLI `run/stats` 正常。
+> 可以进入 v0.2（Cache-Stable Compaction）；G2 前不要动 `storage/`。
 
-**当前评分：8.5/10（G0 设计）；实现尚未开始；可行性中高。**
+**当前评分：8.5/10（G1 实现）；可行性中高。**
 
 ---
 
@@ -284,6 +284,44 @@ system + tools + pinned + stable_history
 
 ---
 
+## 4.6 G1 审阅结果（2026-12-08，69b9cae）
+
+**结论：G1 通过（G1.PASS）。**
+
+### 证据
+
+- `PYTHONPATH=src pytest -q` → **13 passed in 0.30s**；
+- `mini-harness run ... --mock` → 2 轮完成，`prefix_stable_rate=100%`，`cache_hit_rate=46.50%`，输出 turn 行与 summary；
+- `mini-harness stats --mock-demo` → 输出 Markdown 表，字段符合 `04` §5；
+- 真实 API 单轮 smoke：`SMOKE_OK`，`in=604/out=4`，`cache_hit=384`，`latency=927ms`；
+- 真实 API 工具 smoke：`glob` 后完成，`in=1321/out=140`，`cache_hit_rate=67.83%`。
+
+### G1 验收对照
+
+| 要求 | 结果 |
+|---|---|
+| Mock 多轮 | ✅ 2 轮脚本；多轮测试通过 |
+| 真实单轮 smoke | ✅ `SMOKE_OK` |
+| pytest 全绿 | ✅ 13 passed |
+| CLI run / stats | ✅ mock run + mock-demo stats |
+| 打印 token/耗时/cache/prefix | ✅ 每轮 turn line + summary |
+| 未提前写完整 context/storage | ✅ 遵守 G1 边界 |
+
+### 发现（Should/Could，不阻塞 G1）
+
+1. **Python 版本口径不一致**：`pyproject` 写 `>=3.11`，文档写 Python 3.12；建议统一（Should）。
+2. **CLI 的 `resume/resolve/stats --db` 仍是 v0.3 占位**：当前返回 2 并提示；建议在 `04` 明确“v0.1 只保证 run + stats --mock-demo”，避免面试演示误解（Should）。
+3. **真实 API 缓存字段依赖 `cache_read_input_tokens`**：当前 DeepSeek Anthropic 端点可用；若换 provider 需加 fallback，v0.2 前验证（Should）。
+4. **测试未覆盖 `verify_tool_pairs` / 成本计算 / 权限拒绝路径**：v0.1 可接受，v0.2 前补单测（Could）。
+5. **Hook 的 deny list 仍是子串规则**：不是安全边界；文档已说明，v0.1 不承诺（Could）。
+
+### 结论
+
+G1 达标，允许进入 v0.2（Cache-Stable Compaction）。  
+v0.2 前必须先保证：C1 修正已落地（已落地）、真实 provider cache 字段可读、30–50 轮 benchmark 脚本就绪。
+
+---
+
 ## 5. 两个亮点逐项审查
 
 ### 亮点 1：Cache-Stable Context Compaction
@@ -330,7 +368,7 @@ system + tools + pinned + stable_history
 | Gate | 必须满足 | 不满足的后果 |
 |---|---|---|
 | **G0 设计门禁** | 02/03/04 完成；01 拆分 v0.3；C1–C5 修正 | **通过（G0.PASS）**；允许开始 v0.1 |
-| **G1 v0.1** | Mock 多轮 + 真实单轮跑通；pytest 全绿；打印 token/耗时/cache | 不允许做 v0.2 |
+| **G1 v0.1** | Mock 多轮 + 真实单轮跑通；pytest 全绿；打印 token/耗时/cache | **通过（G1.PASS）**；允许开始 v0.2 |
 | **G2 v0.2** | 三组对照；30–50 轮；core/full prefix hash、命中、成本；配对 0 断裂 | 不允许宣称亮点 |
 | **G3 v0.3** | 故障矩阵 6 点 + F8/F9；重复副作用 0；丢失结果 0；resume 时间 | 不允许做 v0.4 |
 | **G4 v0.4** | 并发 ≤ 上限；429 退避；无无限重试 | 不允许收尾 |
@@ -340,16 +378,17 @@ system + tools + pinned + stable_history
 
 ## 7. 执行 Agent 的下一步（按顺序）
 
-G0 已通过。下一步：
+G1 已通过。下一步：
 
-1. 开 `feat/v0.1-baseline` 分支 / 建目录骨架；
-2. 实现 `loop / tools / hooks / cli` + `MockLLMClient`；
-3. 真实 API 只跑单轮 smoke；
-4. `pytest` 全绿；CLI 跑通 `run / stats`；
-5. commit `feat(v0.1): baseline harness  gate: G1`；
-6. 更新状态表，进入 G1 审阅。
+1. 开 `feat/v0.2-cache-compaction` 分支；
+2. 先补 v0.2 真实 benchmark 骨架（30–50 轮、三组、Mock + 真实 API 各一组）；
+3. 验证真实 provider 的 `cache_read_input_tokens` / `prompt_cache_hit_tokens` 字段；
+4. 实现 `context/` 的 cache-stable compaction（只动 dynamic_tail / 大输出外置）；
+5. 补 `verify_tool_pairs`、成本计算、权限拒绝路径测试（Could 项，v0.2 前补）；
+6. commit `feat(v0.2): cache-stable compaction  gate: G2`；
+7. 更新状态表，等 G2 审阅。
 
-**G1 通过前，不要写 `context/` 和 `storage/` 的完整实现。**
+**G2 通过前，不要开始 v0.3 的 `storage/` 实现。**
 
 ---
 
@@ -402,6 +441,7 @@ G0 已通过。下一步：
 | 2026-12-08 | 监管审阅 `cfbcabd` + `87d4ced` | **G0.5 有条件通过**：文档 8/10；C1（缓存前缀指标）、C2（artifact 字段）、C4（resolve CLI）需修；C3 在 v0.3 前；C5 在 v0.1 前 | 先修 C1/C2/C4，再开 v0.1 骨架 |
 | 2026-12-08 | 执行 Agent 提交 `5946b0b`（修正 C1–C5 全部设计契约，未动 `src/`） | C1–C5 已补齐，待监管 Agent 复核 G0 完全通过（随后可按 §7 启动 v0.1 骨架） | 等监管复核 G0 或用户确认启动 G1（v0.1） |
 | 2026-12-08 | 监管复核 `5946b0b` + `79a6f3d` | **G0 通过（G0.PASS）**：C1–C5 已补齐；评分 8.5/10；可开始 v0.1 | 开 v0.1 骨架；G1 前不写完整 `context/`/`storage/` |
+| 2026-12-08 | 执行 Agent 提交 `69b9cae feat(v0.1): baseline harness gate: G1` | 监管复核：**G1 通过（G1.PASS）**；13 tests passed；mock/真实 smoke 通过；发现 5 个 Should/Could | 开 v0.2 cache-stable compaction；G2 前不动 storage |
 
 ### 变更记录
 
@@ -409,6 +449,7 @@ G0 已通过。下一步：
 - 2026-12-08：记录用户决策（不限时间、API 无上限、CLI 优先）；新增执行 Agent 入口 `AGENTS.md`；G0 仍未通过。
 - 2026-12-08：审阅 `cfbcabd`/`87d4ced`，G0 有条件通过；新增 C1–C5，其中 C1 是 v0.2 前必须修的关键指标语义错误。
 - 2026-12-08：复核 `5946b0b`/`79a6f3d`，C1–C5 已补齐，G0 完全通过；治理原则改为“评审制”，执行 Agent 拥有实现决策权。
+- 2026-12-08：复核 `69b9cae`，G1 通过；真实单轮/工具 smoke 与 13 个单测通过；进入 v0.2。
 
 ---
 
