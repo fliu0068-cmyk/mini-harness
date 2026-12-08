@@ -1,6 +1,6 @@
 # 03 · 工具契约与幂等/恢复策略
 
-> 对应门禁：G0（解决 P0-2）  
+> 对应门禁：G0（解决 P0-2，已按审阅意见补齐 C2 外置指针格式、C3 超时矩阵与 C5 权限挂起联动）  
 > 最后更新：2026-12-08
 
 ---
@@ -9,7 +9,7 @@
 
 1. **所有工具必须显式声明契约**，未注册契约的工具禁止执行。
 2. **严禁把所有工具包装成“可幂等”**，也**严禁把文件工具的 exactly-once 结论推广到任意外部或 Shell 工具**。
-3. **只有 `idempotent` 和 `keyed-idempotent` 两类工具承诺自动恢复下的「重复副作用 = 0」**；`unsafe` 工具在崩溃状态不明时只记录账本并标记 `unknown`，交由人工确认或手动补偿，绝不自动重放。
+3. **只有 `idempotent` 和 `keyed-idempotent` 两类工具承诺自动恢复下的「重复副作用 = 0」**；`unsafe` 工具在崩溃或超时导致状态不明时只记录账本并标记 `unknown`，交由人工确认或手动补偿，绝不自动重放。
 
 ---
 
@@ -18,8 +18,8 @@
 | 分类 (`side_effect`) | 定义 | 典型工具 | 自动重放 | 恢复策略 |
 | :--- | :--- | :--- | :--- | :--- |
 | **`idempotent`** | 纯只读操作，执行 1 次与执行 N 次对外部世界状态完全无影响 | `read_file`、`glob`、`grep`、只读 HTTP GET | 允许 | 处于 `intent` 或 `unknown` 时均可安全重放 |
-| **`keyed-idempotent`** | 有状态写入，但可通过幂等键或目标状态哈希确定性判断“是否已生效” | `write_file`、`edit_file`、带 `Idempotency-Key` 的外部写 API | **受控重放**（先查账本/状态，再决定是否执行） | 1. 账本已有 `succeeded` → 直接返回缓存结果；<br>2. 处于 `unknown` → 先执行状态探测（verifier），已生效则补记 `succeeded` 不重复执行，未生效则重放 |
-| **`unsafe`** | 产生不可逆或难以自动探测的外部/系统副作用 | `bash`、发邮件、支付、无幂等键的 POST/DELETE | **禁止自动重放** | 处于 `intent`（未开始）可经确认后执行；一旦进入 `executing` 后崩溃转为 `unknown`，**强制挂起 `waiting_human`**，由人工确认结果或执行补偿 |
+| **`keyed-idempotent`** | 有状态写入，但可通过幂等键或目标状态哈希确定性判断“是否已生效” | `write_file`、`edit_file`、带 `Idempotency-Key` 的外部写 API | **受控重放**（先查账本/状态，再决定是否执行） | 1. 账本已有 `succeeded` → 直接返回缓存结果；<br>2. 处于 `unknown` → 先执行状态探测（`probe`），已生效则补记 `succeeded` 不重复执行，未生效则重放 |
+| **`unsafe`** | 产生不可逆或难以自动探测的外部/系统副作用 | `bash`、发邮件、支付、无幂等键的 POST/DELETE | **禁止自动重放** | 处于 `intent`（未开始）可经确认后执行；一旦进入 `executing` 后崩溃或超时转为 `unknown`，**强制挂起 `waiting_human`**，由人工确认结果或执行补偿 |
 
 ---
 
@@ -42,7 +42,7 @@ class ToolSpec:
 
 约束校验（注册期强校验）：
 - `side_effect == "unsafe"` 时，`max_retries` 必须为 `0`，否则注册直接报错；
-- `side_effect == "keyed-idempotent"` 时，`supports_idempotency_key` 必须为 `True`，且必须绑定一个 `probe(args, expected_meta) -> ProbeResult` 探测函数（用于崩溃点 4/5 恢复判定）。
+- `side_effect == "keyed-idempotent"` 时，`supports_idempotency_key` 必须为 `True`，且必须绑定一个 `probe(args, expected_meta) -> ProbeResult` 探测函数（用于崩溃点 4/5 及超时恢复判定）。
 
 ---
 
@@ -63,38 +63,60 @@ idempotency_key  = sha256(f"{session_id}|{turn_id}|{tool_use_id}|{tool_name}|{ca
 
 ## 5. 内置工具契约清单
 
-| 工具名 | `side_effect` | `supports_idempotency_key` | `compensatable` | `timeout_s` | `max_retries` | 崩溃点 4/5 (`unknown`) 探测与恢复细节 |
+| 工具名 | `side_effect` | `supports_idempotency_key` | `compensatable` | `timeout_s` | `max_retries` | 崩溃点 4/5 与超时 (`unknown`) 探测与恢复细节 |
 | :--- | :--- | :---: | :---: | :---: | :---: | :--- |
 | `read_file` | `idempotent` | False | False | 10s | 1 | 无副作用，直接重放 |
 | `glob` | `idempotent` | False | False | 10s | 1 | 无副作用，直接重放 |
 | `grep` | `idempotent` | False | False | 15s | 1 | 无副作用，直接重放 |
 | `write_file` | `keyed-idempotent` | True | True（写前留 `.bak` 快照） | 15s | 1 | 采用“写临时文件 + `os.replace` 原子替换”；恢复探测比对目标文件当前 SHA-256 与预期写入内容 SHA-256：一致即补记 `succeeded`，不一致则重放 |
 | `edit_file` | `keyed-idempotent` | True | True（写前留 `.bak` 快照） | 15s | 1 | 写前记录原文件哈希 `before_hash` 与预期替换后哈希 `after_hash`；恢复探测若当前文件哈希 == `after_hash` 则补记 `succeeded`（不重复替换），若 == `before_hash` 则安全重放；若都不匹配（被外部篡改）则标 `failed` 交人工 |
-| `bash` | `unsafe` | False | False | 60s | 0 | 崩溃后无法保证命令未产生外部/文件系统副作用，**一律标 `unknown` 并挂起 `waiting_human`**，人工核对后输入 `mark-succeeded / mark-failed / retry` |
+| `bash` | `unsafe` | False | False | 60s | 0 | 崩溃或超时后无法保证命令未产生外部/文件系统副作用，**一律标 `unknown` 并挂起 `waiting_human`**，人工核对后通过 `resolve` 决议 |
 
 > 说明：v0.4 并发限流引入的后台命令执行（`bash_background`）沿用 `unsafe` 契约，不自动重放。
 
 ---
 
-## 6. Hooks 与工具契约的联动规则（P1-3 / P1-4）
+## 6. 大输出外置指针契约（C2）与超时处理矩阵（C3）
+
+### 6.1 大输出外置指针格式（C2）
+当工具返回文本超过外置阈值（默认 4,000 字符）时，先原子写入 `.artifacts/{session_id}/{call_id}.txt`，同时将 `artifact_path`、`artifact_bytes`、`artifact_sha256` 写入 `tool_calls` 表，写回上下文的 `result_text` 严格采用如下指针格式：
+
+```text
+[artifact: .artifacts/<session_id>/<call_id>.txt | bytes=<N> | sha256=<hex>]
+<前 500 字符预览>
+```
+
+### 6.2 超时处理矩阵（C3）
+
+| 位置 / 工具类型 | 超时后状态转移 | 允许动作 | 禁止动作 |
+| :--- | :--- | :--- | :--- |
+| **`idempotent` 工具超时** | `executing → failed`（未达 `max_retries` 时可重试） | 瞬时超时允许重试（上限 `max_retries=1`），耗尽后标 `failed` 回报模型 | 无副作用风险 |
+| **`keyed-idempotent` 工具超时** | `executing → unknown` | **必须转 `unknown` 并执行 `probe` 探测目标状态**：已生效补记 `succeeded`，未生效再按策略重放 | **严禁直接标 `failed` 或盲目重放** |
+| **`unsafe` 工具超时** | `executing → unknown`（同时 `turn/session → waiting_human`） | 尝试终止子进程组，保留账本并挂起等待人工 `resolve` | **严禁自动重试或自动标 `failed`** |
+| **`PostToolUse` 钩子超时/失败** | **不改变 `tool_calls.status`**（保持 `succeeded`） | 记录 `events(error)` 并回退安全截断文本 | **严禁把已成功的工具覆盖为 `failed` 触发重复执行** |
+
+---
+
+## 7. Hooks 与工具契约的联动规则（P1-3 / P1-4 / C5）
 
 1. **`PreToolUse`（策略与权限拦截）**：
    - 在 TX-5（进入 `executing`）**之前**执行；
    - 被策略（如越界路径、黑名单命令）或用户明确拒绝时，走 TX-4 写入 `status = blocked_by_hook` 与 `permission_decision = deny_policy | deny_user`；
-   - **恢复规则**：恢复扫描到 `blocked_by_hook` 时，直接把已落库的拒绝消息作为 `tool_result` 返还给模型，绝不绕过权限重跑。
+   - 需要人工异步确认时，走 TX-4 写入 `status = waiting_human` 与 `permission_decision = pending_human`；
+   - **恢复规则**：恢复扫描到 `blocked_by_hook` 时，直接把已落库的拒绝消息作为 `tool_result` 返还给模型，绝不绕过权限重跑；扫描到 `waiting_human` 时继续挂起等待决议。
 2. **`PostToolUse`（指标、脱敏与大输出外置）**：
    - 在工具执行成功之后运行；
-   - 若 `PostToolUse` 钩子自身抛异常（如外置写盘失败或日志异常），记录 `events(error)` 并回退为安全截断文本，**绝不把已成功的工具误标为 `failed` 触发重复执行**。
+   - 若 `PostToolUse` 钩子自身超时或抛异常，按 §6.2 处理，绝不覆写已成功的工具状态。
 
 ---
 
-## 7. `unsafe` 工具人工确认 / 补偿流程
+## 8. `unsafe` 工具与待确认调用的人工决议流程
 
-当 `resume(session_id)` 发现 `tool_calls` 中存在 `status = unknown` 且 `side_effect = unsafe` 的记录时：
+当 `resume(session_id)` 发现 `tool_calls` 中存在 `status = unknown`（`unsafe`）或 `status = waiting_human` 的记录时：
 1. 停止当前 `Turn` 推进，将 `turn.status` 与 `session.status` 置为 `waiting_human`；
-2. CLI 打印完整上下文：`call_id`、`tool_name`、`args_json`、`started_at`；
-3. 等待用户通过显式子命令决议：
+2. CLI 打印完整上下文：`call_id`、`tool_name`、`args_json`、`status`、`started_at`，退出码 `3`；
+3. 等待用户通过显式子命令决议（CLI 详细契约见 `04-benchmark-and-fault-matrix.md` §5）：
    - `mini-harness resolve <session_id> <call_id> --as succeeded --note "..."`：人工确认已执行，补录结果并继续；
    - `mini-harness resolve <session_id> <call_id> --as failed --note "..."`：人工确认未生效或已手工回滚，以失败结果回报模型由其决定下一步；
-   - `mini-harness resolve <session_id> <call_id> --retry`：仅在用户明确签字确认可重跑时，创建新的尝试记录并执行。
+   - `mini-harness resolve <session_id> <call_id> --retry`：仅在用户明确签字确认可重跑（或批准 `waiting_human` 权限）时，推进执行。
 4. 所有人工决议均写入 `events(human_decision)`，保证可审计。
