@@ -568,6 +568,7 @@ G3 已通过。下一步进入 v0.4（Concurrency + Backoff）：
 | 2026-12-08 | 执行 Agent 提交 `caf8c69 feat(v0.3): crash-consistent resume  gate: G3`（`feat/v0.3-resume-idempotency`：SQLite 6 表 + WAL/TX-1..TX-7 + 状态机 + 幂等探测 + `resume/resolve/stats --db` + F1–F9 11/11 全过 + summary cap；36 passed） | G3 交付物已提交，待监管 Agent 审阅（尚未通过；未动 v0.4 并发限流） | 等监管 Agent 审阅 G3 |
 | 2026-12-08 | Lead 接手执行，修复 G3 独立评审 M1–M4 + 第二轮复审 R1（文本回合 F6、状态机校验、PostToolUse error、指标 N/A、工具轮 checkpoint 后继续下一轮） | 42 tests passed；F1–F9 11/11 PASS；G2 回归无退化；新增 6 条回归测试 | 提交 `gate: G3`，交第三轮 supervisor 复审 |
 | 2026-12-08 | 第三轮独立终审 `docs/07-g3-final-review.md`（HEAD `0d25448`） | **G3 通过（G3.PASS）**：R1 闭环；42 tests；F1–F9 11/11；M1–M4 仍闭环；无新 Must | 进入 v0.4 Concurrency+Backoff；单独过 G4 |
+| 2026-12-08 | 执行 Agent 提交 v0.4（分支 `feat/v0.4-concurrency-backoff`，`feat(v0.4): concurrency and backoff  gate: G4`）：`BackgroundTaskManager` 并发上限/进程组取消/背压 + 429/529 抖动指数退避 + `bash_background`/`bash_collect`/`bash_cancel` 工具契约 + Benchmark C + `docs/08-v0.4-concurrency.md`；**59 tests**；F1–F9 11/11；G2 两项 benchmark 数值未退化 | G4 交付物已提交，待独立 G4 supervisor 审阅（**尚未宣布通过**；未做 v0.5 收尾） | 等独立 G4 supervisor 审阅 |
 
 ### 变更记录
 
@@ -581,6 +582,7 @@ G3 已通过。下一步进入 v0.4（Concurrency + Backoff）：
 - 2026-12-08：复核 `235e3d9`/`7c166b3`，G2 通过；22 tests，纯摘要 5/5/5 次压缩，B1/B2 闭环；进入 v0.3。
 - 2026-12-08：修复第二轮 G3 复审 R1：工具轮 checkpoint 后不再误判会话完成；新增工具轮 checkpoint→resume 下一轮测试；42 tests、11/11 fault matrix。
 - 2026-12-08：第三轮独立终审 PASS；G3 通过，进入 v0.4。
+- 2026-12-08：提交 v0.4 Concurrency+Backoff+Backpressure：59 tests；Benchmark C 实测后台并发峰值 4/20（上限 4）、取消残留进程组 0、429/529 有界退避（max_retries+1 次调用后干净失败）、背压队列深度 <= 上限；F1–F9 11/11 与 G2 两项 benchmark 数值未退化；未越界 v0.5；待独立 G4 supervisor 审阅。
 
 ---
 
@@ -622,6 +624,15 @@ G3 已通过。下一步进入 v0.4（Concurrency + Backoff）：
      - 全量单测：`PYTHONPATH=src:. pytest -v` → **36 passed in 1.13s**。
      - F1–F9 故障注入矩阵（`benchmarks/bench_v03_fault_matrix.py`，报告存 `benchmarks/results/v03-fault-matrix-report.md`）：**11/11 PASS（100%）**，`dup_side_effects=0`，`unsafe_auto_replays=0`，`lost_results=0`，`avg_resume_ms=1.71ms`，全部用例 `PRAGMA integrity_check=ok`。
   5. **严格守界**：未实现 v0.4 并发限流与 429 退避。
+
+- **G4（v0.4 Concurrency + Backoff + Backpressure）交付与实测证据（分支 `feat/v0.4-concurrency-backoff`，commit message `feat(v0.4): concurrency and backoff  gate: G4`）**：
+  1. **并发上限（结构性，而非软检查）**：新增 `src/mini_harness/tools/background.py` 的 `BackgroundTaskManager`——固定 `max_concurrency` 个 worker 线程 + 有界 `queue.Queue(maxsize=max_pending)`；`submit` 满队列时按 `block`/`submit_timeout_s` 阻塞或抛 `BackpressureError`（背压）。benchmark 实测 20 个后台命令 / `max_concurrency=4`：manager 峰值活跃 **4**，子进程独立 START/END 日志重算峰值 **4**（均 `<=4`），20/20 成功。
+  2. **进程组取消无残留**：每条命令 `start_new_session=True` 启动独立进程组，`cancel`/超时对整组 SIGTERM→SIGKILL 并 `wait()` 回收；排队任务取消后不再启动。benchmark 实测 4 个 `sleep 60` 取消后残留进程组 **0**、active worker **0**、取消延迟 0.005s；单测断言 `killpg(pgid, 0)` 全部 ESRCH。
+  3. **工具契约**：`bash_background` 声明 `side_effect="unsafe"`、`max_retries=0`、`supports_idempotency_key=False`（单测直接断言），崩溃/超时沿用 `unknown → waiting_human` 且**不自动重放**；`bash_collect`（idempotent）、`bash_cancel`（unsafe, max_retries=0）配套。后台工具仅在显式传入 manager 时注册，未传入时旧工具 schema 不变。
+  4. **429/529 退避**：新增 `src/mini_harness/loop/retry.py` 的 `RetryPolicy` + `RetryingLLMClient`——指数退避 `min(max_delay, base*2^i)` + 默认 50% jitter，`max_retries` 为硬上界，`sleep`/`clock`/RNG 可注入；仅 429/529（及无 status_code 的 RateLimit/Overloaded 类名回退）可重试，其它错误立即抛出。benchmark 实测 `max_retries=5` 的 429/529 always-fail：provider calls **6**、retries **5**、最终干净失败（`exhausted=True`），sleep 序列落在 jitter 区间且不超 cap；529 失败 2 次后成功恢复。
+  5. **配置**：CLI `run`/`resume` 新增 `--max-concurrency`、`--max-pending`、`--llm-max-retries`、`--llm-base-delay`、`--llm-max-delay`、`--llm-jitter-ratio`；Mock 与真实 API 共用同一退避 wrapper。
+  6. **验证证据**：`PYTHONPATH=src:. pytest -q` → **59 passed**（多次运行 2.93–3.13s；新增 17 条）；`benchmarks/bench_v04_concurrency_backoff.py` 报告存 `benchmarks/results/v04-concurrency-backoff-report.md`；**F1–F9 11/11 PASS**、`unsafe_auto_replays=0`、`avg_resume_ms≈1.5ms`；G2 综合与纯摘要 benchmark 数值与归档完全一致；未改 G3 resume 状态机、未改 `storage/`、未做 v0.5 收尾。
+  7. **诚实边界**：后台任务是进程内资源，harness 自身被 SIGKILL 时 OS 层孤儿进程不在 v0.4 承诺范围；`bash_background(wait_s=0)` 的结果若无人 collect 会随进程退出丢失；退避只覆盖 429/529；详见 `docs/08` §4。
 
 ---
 

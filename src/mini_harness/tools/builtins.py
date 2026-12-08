@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from mini_harness.tools.background import BackgroundTaskManager, register_background_tools
 from mini_harness.tools.base import ProbeResult, ToolRegistry, ToolSpec
 from mini_harness.types import sha256_hex
 
@@ -41,7 +42,17 @@ def _stop_process_group(process: subprocess.Popen[str]) -> None:
         time.sleep(0.05)
 
 
-def register_builtin_tools(registry: ToolRegistry, workdir: Path) -> None:
+def register_builtin_tools(
+    registry: ToolRegistry,
+    workdir: Path,
+    background_manager: BackgroundTaskManager | None = None,
+) -> None:
+    """Register core tools; background tools are opt-in via an explicit manager.
+
+    Keeping the background tools opt-in preserves the v0.2/v0.3 in-memory tool
+    schema (and their benchmark baselines) for callers that do not need v0.4
+    background execution.
+    """
     root = workdir.resolve()
 
     def read_file(path: str, limit: int | None = None) -> str:
@@ -292,3 +303,6 @@ def register_builtin_tools(registry: ToolRegistry, workdir: Path) -> None:
         ),
         bash_tool,
     )
+
+    if background_manager is not None:
+        register_background_tools(registry, background_manager)

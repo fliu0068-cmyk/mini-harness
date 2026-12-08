@@ -12,9 +12,17 @@ from dotenv import load_dotenv
 
 from mini_harness.context import build_context_strategy
 from mini_harness.hooks import HookManager, make_workspace_permission_hook
-from mini_harness.loop import AgentHarness, AnthropicLLMClient, MockLLMClient, ScriptedTurn
+from mini_harness.loop import (
+    AgentHarness,
+    AnthropicLLMClient,
+    LLMClient,
+    MockLLMClient,
+    RetryPolicy,
+    RetryingLLMClient,
+    ScriptedTurn,
+)
 from mini_harness.storage import InvalidStateTransitionError, SQLiteStore
-from mini_harness.tools import ToolRegistry, register_builtin_tools
+from mini_harness.tools import BackgroundTaskManager, ToolRegistry, register_builtin_tools
 from mini_harness.types import ResumeInfo, RunSummary, ToolCallRequest, TurnMetrics
 
 
@@ -106,6 +114,31 @@ def _default_mock_client() -> MockLLMClient:
     )
 
 
+def _retry_policy_from_args(args: argparse.Namespace) -> RetryPolicy:
+    return RetryPolicy(
+        max_retries=args.llm_max_retries,
+        base_delay_s=args.llm_base_delay,
+        max_delay_s=args.llm_max_delay,
+        jitter_ratio=args.llm_jitter_ratio,
+    )
+
+
+def _with_retry(llm: LLMClient, args: argparse.Namespace) -> RetryingLLMClient:
+    """Wrap both Mock and real providers with the same bounded 429/529 policy."""
+    return RetryingLLMClient(llm, _retry_policy_from_args(args))
+
+
+def _add_v04_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--max-concurrency", type=int, default=4, help="Max simultaneously running background commands"
+    )
+    parser.add_argument("--max-pending", type=int, default=8, help="Bounded background queue size (backpressure)")
+    parser.add_argument("--llm-max-retries", type=int, default=4, help="Max 429/529 retries (0 disables)")
+    parser.add_argument("--llm-base-delay", type=float, default=0.5, help="Base backoff delay in seconds")
+    parser.add_argument("--llm-max-delay", type=float, default=8.0, help="Max backoff delay cap in seconds")
+    parser.add_argument("--llm-jitter-ratio", type=float, default=0.5, help="Jitter ratio in [0, 1]")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="mini-harness", description="mini-harness CLI")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -123,6 +156,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--mock", action="store_true", help="Use deterministic MockLLMClient")
     p_run.add_argument("--model", default=None)
     p_run.add_argument("--max-turns", type=int, default=20)
+    _add_v04_args(p_run)
 
     p_resume = sub.add_parser("resume", help="Resume a persisted SQLite session")
     p_resume.add_argument("session_id", type=str)
@@ -130,6 +164,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_resume.add_argument("--mock", action="store_true", help="Use deterministic MockLLMClient")
     p_resume.add_argument("--model", default=None)
     p_resume.add_argument("--max-turns", type=int, default=20)
+    _add_v04_args(p_resume)
 
     p_resolve = sub.add_parser("resolve", help="Resolve an unknown/waiting_human tool call")
     p_resolve.add_argument("session_id", type=str)
@@ -158,30 +193,41 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "run":
         workdir = Path(args.workdir).resolve()
-        registry = ToolRegistry()
-        register_builtin_tools(registry, workdir)
-        hooks = HookManager()
-        hooks.on_pre_tool(make_workspace_permission_hook(workdir))
-
-        llm = _default_mock_client() if args.mock else AnthropicLLMClient(model=args.model)
-        strategy = build_context_strategy(
-            strategy_name=args.strategy,
-            artifacts_dir=workdir / ".artifacts",
-        )
-        store = SQLiteStore(args.db) if args.db else None
-        harness = AgentHarness(
-            llm=llm,
-            tools=registry,
-            hooks=hooks,
-            max_turns=args.max_turns,
-            on_turn_metrics=lambda m: print(format_turn_line(m)),
-            context_strategy=strategy,
-            store=store,
+        manager = BackgroundTaskManager(
+            max_concurrency=args.max_concurrency,
+            max_pending=args.max_pending,
             workdir=workdir,
-            model_name=args.model or ("mock" if args.mock else "anthropic"),
-            provider_name="mock" if args.mock else "anthropic",
         )
-        summary = harness.run(args.prompt, session_id=args.session_id)
+        try:
+            registry = ToolRegistry()
+            register_builtin_tools(registry, workdir, background_manager=manager)
+            hooks = HookManager()
+            hooks.on_pre_tool(make_workspace_permission_hook(workdir))
+
+            base_llm: LLMClient = (
+                _default_mock_client() if args.mock else AnthropicLLMClient(model=args.model)
+            )
+            llm = _with_retry(base_llm, args)
+            strategy = build_context_strategy(
+                strategy_name=args.strategy,
+                artifacts_dir=workdir / ".artifacts",
+            )
+            store = SQLiteStore(args.db) if args.db else None
+            harness = AgentHarness(
+                llm=llm,
+                tools=registry,
+                hooks=hooks,
+                max_turns=args.max_turns,
+                on_turn_metrics=lambda m: print(format_turn_line(m)),
+                context_strategy=strategy,
+                store=store,
+                workdir=workdir,
+                model_name=args.model or ("mock" if args.mock else "anthropic"),
+                provider_name="mock" if args.mock else "anthropic",
+            )
+            summary = harness.run(args.prompt, session_id=args.session_id)
+        finally:
+            manager.shutdown(wait=True)
         print(format_summary_line(summary))
         if summary.status == "waiting_human":
             for wc in summary.waiting_calls:
@@ -206,32 +252,41 @@ def main(argv: list[str] | None = None) -> int:
             print(f"session_id={args.session_id} | error=session not found", file=sys.stderr)
             return 2
         workdir = Path(str(sess["workdir"])).resolve()
-        registry = ToolRegistry()
-        register_builtin_tools(registry, workdir)
-        hooks = HookManager()
-        hooks.on_pre_tool(make_workspace_permission_hook(workdir))
-        strategy = build_context_strategy(
-            strategy_name=str(sess["strategy"]),
-            artifacts_dir=workdir / ".artifacts",
-        )
-        llm = (
-            MockLLMClient([ScriptedTurn(text="Resumed mock session completed.")])
-            if args.mock
-            else AnthropicLLMClient(model=args.model or str(sess["model"]))
-        )
-        harness = AgentHarness(
-            llm=llm,
-            tools=registry,
-            hooks=hooks,
-            max_turns=args.max_turns,
-            on_turn_metrics=lambda m: print(format_turn_line(m)),
-            context_strategy=strategy,
-            store=store,
+        manager = BackgroundTaskManager(
+            max_concurrency=args.max_concurrency,
+            max_pending=args.max_pending,
             workdir=workdir,
-            model_name=str(sess["model"]),
-            provider_name="mock" if args.mock else "anthropic",
         )
-        summary = harness.resume(args.session_id)
+        try:
+            registry = ToolRegistry()
+            register_builtin_tools(registry, workdir, background_manager=manager)
+            hooks = HookManager()
+            hooks.on_pre_tool(make_workspace_permission_hook(workdir))
+            strategy = build_context_strategy(
+                strategy_name=str(sess["strategy"]),
+                artifacts_dir=workdir / ".artifacts",
+            )
+            base_llm: LLMClient = (
+                MockLLMClient([ScriptedTurn(text="Resumed mock session completed.")])
+                if args.mock
+                else AnthropicLLMClient(model=args.model or str(sess["model"]))
+            )
+            llm = _with_retry(base_llm, args)
+            harness = AgentHarness(
+                llm=llm,
+                tools=registry,
+                hooks=hooks,
+                max_turns=args.max_turns,
+                on_turn_metrics=lambda m: print(format_turn_line(m)),
+                context_strategy=strategy,
+                store=store,
+                workdir=workdir,
+                model_name=str(sess["model"]),
+                provider_name="mock" if args.mock else "anthropic",
+            )
+            summary = harness.resume(args.session_id)
+        finally:
+            manager.shutdown(wait=True)
         if summary.resume_info is not None:
             print(format_resume_line(summary.resume_info))
         print(format_summary_line(summary))
