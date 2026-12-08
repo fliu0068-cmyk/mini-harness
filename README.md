@@ -151,7 +151,8 @@ mini-harness run "Investigate the repo and summarize" \
 真实 Mock 输出示例（HEAD 实跑）：
 
 ```bash
-PYTHONPATH=src python -m mini_harness.cli run "Investigate the repo and summarize" \
+# 首次运行前删除旧的 /tmp/readme_demo.db*，否则 session_id 唯一约束会冲突
+PYTHONPATH=src .venv/bin/python -m mini_harness.cli run "Investigate the repo and summarize" \
   --strategy cache-stable --workdir . --db /tmp/readme_demo.db --session-id readme_demo --mock
 ```
 
@@ -159,6 +160,7 @@ PYTHONPATH=src python -m mini_harness.cli run "Investigate the repo and summariz
 turn=1 | core_hash=24eafd65 | core_changed=0 | full_hash=34bf40c1 | in_tok=549 | out_tok=20 | cache_hit=0 | cache_miss=549 | cost_usd=0.000162 | latency_ms=1 | tools_called=glob
 turn=2 | core_hash=24eafd65 | core_changed=0 | full_hash=eb6c9a91 | in_tok=606 | out_tok=24 | cache_hit=549 | cache_miss=57 | cost_usd=0.000041 | latency_ms=1 | tools_called=-
 session_id=readme_demo | status=completed | turns=2 | total_in=1155 | total_out=44 | prefix_stable_rate=100.00% | cache_hit_rate=47.53% | total_cost_usd=0.000204
+Baseline mock run completed.
 ```
 
 关键参数：
