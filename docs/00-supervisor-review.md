@@ -489,26 +489,24 @@ v0.3 前先把 summary 长度 cap 加到风险/实现清单，不阻塞开工。
 | **G0 设计门禁** | 02/03/04 完成；01 拆分 v0.3；C1–C5 修正 | **通过（G0.PASS）**；允许开始 v0.1 |
 | **G1 v0.1** | Mock 多轮 + 真实单轮跑通；pytest 全绿；打印 token/耗时/cache | **通过（G1.PASS）**；允许开始 v0.2 |
 | **G2 v0.2** | 三组对照；30–50 轮；core/full prefix hash、命中、成本；配对 0 断裂；B1 summary benchmark + B2 多次压缩 | **通过（G2.PASS）**：22 tests；纯摘要 5/5/5 次压缩；B1/B2 已修 |
-| **G3 v0.3** | 故障矩阵 6 点 + F8/F9；重复副作用 0；丢失结果 0；resume 时间 | 不允许做 v0.4 |
-| **G4 v0.4** | 并发 ≤ 上限；429 退避；无无限重试 | 不允许收尾 |
+| **G3 v0.3** | 故障矩阵 6 点 + F8/F9；重复副作用 0；丢失结果 0；resume 时间；R1 文本/工具轮边界 | **通过（G3.PASS）**：42 tests；F1–F9 11/11；R1 闭环 |
+| **G4 v0.4** | 并发 ≤ 上限；429/529 退避；无无限重试 | 不允许收尾 |
 | **G5 收尾** | README + demo 脚本 + benchmark 表 + 已知边界 | 不算完成 |
 
 ---
 
 ## 7. 执行 Agent 的下一步（按顺序）
 
-G2 已通过。下一步进入 v0.3（Resume + Idempotency）：
+G3 已通过。下一步进入 v0.4（Concurrency + Backoff）：
 
-1. 开 `feat/v0.3-resume-idempotency` 分支；
-2. 先实现 SQLite schema（`02` 的 6 张表）+ WAL / TX 边界；
-3. 实现 `ToolCall` 状态机与幂等账本（intent/executing/succeeded/failed/unknown）；
-4. 实现 `resume` + `resolve` CLI（G2 前的占位代码替换掉）；
-5. 补故障注入 F1–F9，特别是 F4b/F4c/F5/F6/F7；
-6. 补 summary cap/merge（G2 的 Should），避免长任务摘要无限增长；
-7. commit `feat(v0.3): crash-consistent resume  gate: G3`；
-8. 更新状态表，等 G3 审阅。
+1. 开 `feat/v0.4-concurrency-backoff` 分支；
+2. 先写 v0.4 设计/验收：`docs/08-v0.4-concurrency.md`（后台任务 API、并发上限、429/529 退避、取消/背压、无残留进程）；
+3. 实现 `BackgroundTaskManager`（Semaphore/线程池、进程组取消、结果队列）；
+4. 实现 LLM 429/529 带抖动指数退避与最大重试；
+5. 补 benchmark：20 个后台命令、max_concurrency=4、取消无残留；Mock 连续 429 的退避序列与上限；
+6. 独立 G4 supervisor 审阅；通过后再做 v0.5。
 
-**G3 通过前，不要开始 v0.4 的并发限流。**
+**G4 通过前，不要做 v0.5 收尾。**
 
 ---
 
