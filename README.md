@@ -52,7 +52,7 @@ Docker/Kafka/Redis/ES 等重型中间件。
 - SQLite WAL + `synchronous=FULL`，6 张表，`BEGIN IMMEDIATE` 事务边界 TX-1..TX-7；
 - 先写 `intent` → 执行 → 写 `result`；恢复严格按状态机，**不允许"有 intent 就直接重跑"**；
 - 工具三分类：`idempotent`（可重放）/ `keyed-idempotent`（幂等键 + 哈希探测）/ `unsafe`（**不自动重放**，挂起 `waiting_human`）；
-- 故障注入覆盖 6 个崩溃点 + 权限拒绝 + 超时（F1–F9 共 11 个用例），全部真实 SQLite + 新进程 `resume`。
+- 故障注入覆盖 6 个崩溃点 + 权限拒绝 + 超时（F1–F9 共 11 个用例），全部真实 SQLite 文件 + **同进程内重建 `AgentHarness` 实例**执行 `resume`（用故障注入器模拟 SIGKILL；不是 subprocess/新进程）。
 
 | 指标 | 实测 |
 | --- | --- |
@@ -148,12 +148,17 @@ mini-harness run "Investigate the repo and summarize" \
 
 每轮打印 `turn | core_hash | core_changed | full_hash | in_tok | out_tok | cache_hit | cache_miss | cost_usd | latency_ms | tools_called`，结束时打印汇总。
 
-真实 Mock 输出示例（`PYTHONPATH=src python -m mini_harness.cli run ... --mock`）：
+真实 Mock 输出示例（HEAD 实跑）：
+
+```bash
+PYTHONPATH=src python -m mini_harness.cli run "Investigate the repo and summarize" \
+  --strategy cache-stable --workdir . --db /tmp/readme_demo.db --session-id readme_demo --mock
+```
 
 ```text
-turn=1 | core_hash=baeba2c4 | core_changed=0 | full_hash=3d374459 | in_tok=548 | out_tok=20 | cache_hit=0 | cache_miss=548 | cost_usd=0.000162 | latency_ms=1 | tools_called=glob
-turn=2 | core_hash=baeba2c4 | core_changed=0 | full_hash=ccb13740 | in_tok=601 | out_tok=24 | cache_hit=548 | cache_miss=53 | cost_usd=0.000040 | latency_ms=1 | tools_called=-
-session_id=readme_demo | status=completed | turns=2 | total_in=1149 | total_out=44 | prefix_stable_rate=100.00% | cache_hit_rate=47.69% | total_cost_usd=0.000202
+turn=1 | core_hash=24eafd65 | core_changed=0 | full_hash=34bf40c1 | in_tok=549 | out_tok=20 | cache_hit=0 | cache_miss=549 | cost_usd=0.000162 | latency_ms=1 | tools_called=glob
+turn=2 | core_hash=24eafd65 | core_changed=0 | full_hash=eb6c9a91 | in_tok=606 | out_tok=24 | cache_hit=549 | cache_miss=57 | cost_usd=0.000041 | latency_ms=1 | tools_called=-
+session_id=readme_demo | status=completed | turns=2 | total_in=1155 | total_out=44 | prefix_stable_rate=100.00% | cache_hit_rate=47.53% | total_cost_usd=0.000204
 ```
 
 关键参数：
@@ -264,6 +269,7 @@ PYTHONPATH=src:. .venv/bin/python benchmarks/bench_v04_concurrency_backoff.py
 8. **CLI 是单线程调用路径**：v0.5 已修复 `BackgroundTaskManager.submit` 与 `shutdown` 的并发 TOCTOU（in-flight submit 计数），但该 manager 仍按"单次 run 生命周期"设计；长生命周期复用需配合 `max_retained_tasks` 与 `drain_completions()`。
 9. **权限 hook 是子串 deny list**，不是安全沙箱；不承诺抵御恶意命令。
 10. **benchmark 是单机单次实测**：并发峰值/耗时只验证不变式，不代表线上 SLA。
+11. **后台工具 schema description（C5）**：`bash_background` 等工具的描述文本属于模型提示，不属于执行正确性；未注入 manager 时旧工具 schema 保持不变；该描述差异作为已知项接受。
 
 v0.5 对 G4 评审剩余 Should 的处理：
 
@@ -273,7 +279,8 @@ v0.5 对 G4 评审剩余 Should 的处理：
 | S2 429/529 文案不一致 | **已修复文档**：`docs/00` / `docs/08` 统一披露 `ServiceUnavailableError` 类名回退 |
 | S3 `bash_cancel` 返回瞬时状态 | **已修复**：工具内 bounded `collect` 到终态，返回 `status=<final> cancel_requested=` |
 | S4 背压拒绝无完成通知 | **已修复**：拒绝任务进入 completion 通知队列 |
-| S5/S6 `_tasks`/`_completions` 无界增长 | **已修复**：`max_retained_tasks` 有界保留 + `drain_completions()` |
+| S5 `_tasks`/`_completions` 无界增长 | **已修复**：`max_retained_tasks` 有界保留 + `drain_completions()` |
+| S6 测试覆盖缺口 | **部分补齐 / 书面接受**：补 `shutdown` 后 `submit`、`bash_cancel` 终态输出 2 项 pytest；其余 4 项（超时残留、重复/终态 cancel、`bash_background`+SQLite 崩溃不重放、旧 schema 逐字节）由 G4 独立探针覆盖，未纳入 pytest |
 | S7 benchmark cap 断言偏软 | **已修复**：benchmark 与单测都硬断言 `peak == max_concurrency` |
 | S8 文档口径边界 | **已修复文档**：区分"工具级崩溃/超时"与"后台任务自身 timeout" |
 | C1 CLI 参数校验 | **已修复**：非法 `--max-concurrency/--max-pending/--llm-*` 由 argparse 报错（exit 2） |

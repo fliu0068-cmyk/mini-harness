@@ -652,12 +652,14 @@ G4 已通过。下一步进入 v0.5（README / demo / 报表 / 已知边界）�
      - **S2（已修文案）**：`docs/00` §10.1 与 `docs/08` §2.3 统一为"429/529 + 无 status 时 RateLimit/Overloaded/ServiceUnavailable 类名回退"。
      - **S3（已修）**：`bash_cancel` 在 bounded 时间内 `collect` 到终态后返回 `status=<final> cancel_requested=<bool>`，不再返回瞬时 `running`；新增单测。
      - **S4（已修）**：背压拒绝的终态任务也会投递到完成通知队列，`wait_for_any` 可见；新增单测。
-     - **S5/S6（已修）**：`_tasks` 与 `_completions` 受 `max_retained_tasks`（默认 10,000）约束，只淘汰最旧终态项；新增 `drain_completions()` 与 `stats()` 保留窗口指标；新增上限单测。
+     - **S5（已修）**：`_tasks` 与 `_completions` 受 `max_retained_tasks`（默认 10,000）约束，只淘汰最旧终态项；新增 `drain_completions()` 与 `stats()` 保留窗口指标；新增上限单测。
+     - **S6（部分补齐 / 书面接受）**：G4 的 S6 是“测试覆盖缺口”；v0.5 只补了 `shutdown` 后 `submit`、`bash_cancel` 终态输出 2 项 pytest；其余 4 项（超时残留、重复/终态 cancel、`bash_background`+SQLite 崩溃不重放、旧 schema 逐字节）由 G4 独立探针覆盖，未纳入 pytest，作为已知测试缺口接受。
      - **S7（已修）**：benchmark A 与单测均硬断言 `peak == max_concurrency`（manager + 子进程日志双口径），串行回归会 FAIL。
      - **S8（已修文档）**：`docs/08` §1.7 明确区分"工具调用级崩溃/超时（`unknown → waiting_human`）"与"后台任务自身 timeout（任务 `failed`，工具调用本身成功）"。
      - **C1（已修）**：CLI `--max-concurrency/--max-pending/--llm-max-retries/--llm-base-delay/--llm-max-delay/--llm-jitter-ratio` 增加 argparse 校验，非法值 exit 2；新增测试。
-     - **C2/C4/C5（书面接受）**：墙钟仅 N/A 参考、`ToolSpec.timeout_s` 未被执行层使用、后台工具 schema description 非正确性问题，均写入 README 已知边界。
-  5. **回归证据**：仓库外旧树对照（`git archive 20da0cb` + 本轮 `tests/test_v05_hardening.py`）→ **6 failed / 1 passed**，S1/S3/S4/S5-S6/C1 的回归测试在旧代码上确实失败，当前树全绿；`PYTHONPATH=src:. pytest -q` → **66 passed**（G4 时 59，新增 7 条 v0.5 hardening 回归）；`scripts/demo.py` → 4/4 PASS；`bench_v02_compaction`（48,192 tok / prefix 100% / hit 92.14% / cost 0.002696 / success 100% / broken 0）、`bench_v02_summary_compaction`（100,918 tok / prefix 100% / hit 79.52% / cost 0.008401 / compactions 5/5/5）、`bench_v03_fault_matrix`（11/11、unsafe replay 0、avg_resume_ms≈1.61、integrity ok）、`bench_v04_concurrency_backoff`（Overall PASS，peak 4==cap、residue 0、calls=6/retries=5）均与归档一致。
+     - **C2/C4（书面接受，写入 README §9 第 7/10 项）**：墙钟仅 N/A 参考、`ToolSpec.timeout_s` 未被执行层使用。
+     - **C5（书面接受，写入 README §9 第 11 项）**：后台工具 schema description 非执行正确性问题；未注入 manager 时旧 schema 不变。
+  5. **回归证据**：仓库外旧树对照（`git archive 20da0cb` + 本轮 `tests/test_v05_hardening.py`）→ **6 failed / 1 passed**，S1/S3/S4/S5/C1 的回归测试在旧代码上确实失败，当前树全绿；`PYTHONPATH=src:. pytest -q` → **66 passed**（G4 时 59，新增 7 条 v0.5 hardening 回归）；`scripts/demo.py` → 4/4 PASS；`bench_v02_compaction`（48,192 tok / prefix 100% / hit 92.14% / cost 0.002696 / success 100% / broken 0）、`bench_v02_summary_compaction`（100,918 tok / prefix 100% / hit 79.52% / cost 0.008401 / compactions 5/5/5）、`bench_v03_fault_matrix`（11/11、unsafe replay 0、avg_resume_ms≈1.61、integrity ok）、`bench_v04_concurrency_backoff`（Overall PASS，peak 4==cap、residue 0、calls=6/retries=5）均与归档一致。
   6. **未越界**：未改 G3 resume 状态机与 `storage/` 契约；v0.4 改动仅限 S1/S3/S4/S5/S6 必需的 lifecycle/通知/保留/取消语义与 benchmark 硬断言；未新增计划外功能；**不自行宣布 G5 PASS**，交独立 G5 supervisor 审阅。
 
 ---
