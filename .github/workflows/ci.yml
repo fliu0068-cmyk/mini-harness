@@ -1,0 +1,64 @@
+name: ci
+
+on:
+  push:
+    branches: [main, "feat/**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test (py${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install package + dev tooling
+        run: python -m pip install -e ".[dev]"
+
+      - name: Unit tests (deterministic mock LLM)
+        run: PYTHONPATH=src:. python -m pytest -q
+
+      - name: One-command demo
+        run: python scripts/demo.py
+
+      - name: Benchmark v0.2 combined compaction
+        run: PYTHONPATH=src:. python benchmarks/bench_v02_compaction.py
+
+      - name: Benchmark v0.2 summary compaction
+        run: PYTHONPATH=src:. python benchmarks/bench_v02_summary_compaction.py
+
+      - name: Benchmark v0.3 fault matrix (in-process F1-F9)
+        run: PYTHONPATH=src:. python benchmarks/bench_v03_fault_matrix.py
+
+      - name: Benchmark v0.4 concurrency + backoff
+        run: PYTHONPATH=src:. python benchmarks/bench_v04_concurrency_backoff.py
+
+      - name: Benchmark v0.6 real SIGKILL + new-process resume (POSIX)
+        run: PYTHONPATH=src:. python benchmarks/bench_v06_real_sigkill.py
+
+      - name: Build sdist + wheel and check metadata
+        run: |
+          python -m build
+          python -m twine check dist/*
+
+      - name: Install wheel in a clean venv and smoke the CLI
+        run: |
+          python -m venv /tmp/mh_install
+          /tmp/mh_install/bin/pip install --upgrade pip
+          /tmp/mh_install/bin/pip install dist/*.whl
+          /tmp/mh_install/bin/mini-harness --version
+          /tmp/mh_install/bin/mini-harness stats --mock-demo
+          /tmp/mh_install/bin/python -c "import mini_harness; assert mini_harness.__version__ == '0.6.0'"

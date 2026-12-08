@@ -4,9 +4,19 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mini-harness"
-version = "0.1.0"
+version = "0.6.0"
 description = "Lightweight modular Coding Agent harness with cache-aware compaction and SQLite WAL durable execution"
+readme = "README.md"
 requires-python = ">=3.11"
+keywords = ["agent", "coding-agent", "llm", "sqlite", "durable-execution", "prompt-cache"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Software Development :: Libraries",
+]
 dependencies = [
     "anthropic>=0.40.0",
     "python-dotenv>=1.0.0",
@@ -15,10 +25,16 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "pytest>=8.0.0",
+    "build>=1.0.0",
+    "twine>=5.0.0",
 ]
 
 [project.scripts]
 mini-harness = "mini_harness.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/fliu0068-cmyk/mini-harness"
+Repository = "https://github.com/fliu0068-cmyk/mini-harness"
 
 [tool.setuptools.packages.find]
 where = ["src"]

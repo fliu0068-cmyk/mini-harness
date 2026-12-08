@@ -10,6 +10,7 @@ from typing import Any
 
 from dotenv import load_dotenv
 
+from mini_harness import __version__
 from mini_harness.context import build_context_strategy
 from mini_harness.hooks import HookManager, make_workspace_permission_hook
 from mini_harness.loop import (
@@ -200,6 +201,9 @@ def _add_v04_args(parser: argparse.ArgumentParser) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="mini-harness", description="mini-harness CLI")
+    parser.add_argument(
+        "--version", action="version", version=f"%(prog)s {__version__}"
+    )
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_run = sub.add_parser("run", help="Run an agent task")

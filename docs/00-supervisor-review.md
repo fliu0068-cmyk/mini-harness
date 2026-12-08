@@ -3,18 +3,18 @@
 > 监管者：Lead Agent（独立于执行 Agent）
 > 对象：`mini-harness`
 > 最后审阅：2026-12-08
-> 当前快照：commit `5336475`（`feat/v0.5-benchmark-demo`）；G5 最终确认 **PASS**
+> 当前快照：commit `f9a4c18`（`feat/v0.6-credibility`）；G6 独立评审 **PASS**
 > 执行 Agent 规则：**每次开始任务、每次提交前，先读本文件；按 Gate/安全不变量执行；P1/P2 可提出替代方案。**
 
 ---
 
 ## 0. 一句话结论
 
-> **G5 最终确认：通过（G5.PASS）。**
-> 66 tests；demo 4/4；M1–M4 全部闭环；G0–G5 全部通过独立评审。
-> 项目 v0.5 收尾完成，可对外展示；S6 口径为“部分补齐/书面接受”，不是“全部修复”。
+> **G6 独立评审：通过（G6.PASS）。**
+> 67 tests；真实 SIGKILL 15/15；CI py3.11/3.12 green；wheel 可安装；对标文档完成。
+> LICENSE 待用户确认，v0.6.0 tag/Release 待 Lead 收尾；未伪造“已发布”。
 
-**当前评分：9/10（v0.5 收尾，G5 通过）；可行性高。**
+**当前评分：9/10（v0.6 可信度硬化，G6 通过）；可行性高。**
 
 ---
 
@@ -492,12 +492,13 @@ v0.3 前先把 summary 长度 cap 加到风险/实现清单，不阻塞开工。
 | **G3 v0.3** | 故障矩阵 6 点 + F8/F9；重复副作用 0；丢失结果 0；resume 时间；R1 文本/工具轮边界 | **通过（G3.PASS）**：42 tests；F1–F9 11/11；R1 闭环 |
 | **G4 v0.4** | 并发 ≤ 上限；429/529 退避；无无限重试 | **通过（G4.PASS）**：59 tests；F1–F9 11/11；独立探针 119/119 |
 | **G5 收尾** | README + demo 脚本 + benchmark 表 + 已知边界 | **通过（G5.PASS）**：66 tests；demo 4/4；M1–M4 闭环 |
+| **G6 v0.6** | 真实 SIGKILL 证据；对标；CI/版本/安装 | **通过（G6.PASS）**：67 tests；15/15；CI green；wheel 可安装 |
 
 ---
 
-## 7. 项目状态（v0.5 收尾）
+## 7. 项目状态（v0.6 可信度硬化）
 
-G0–G5 全部通过。项目当前状态：
+G0–G6 全部通过。项目当前状态：
 
 1. 主线亮点：cache-stable compaction、crash-consistent resume、bounded concurrency/backoff；
 2. 证据：66 tests、demo 4/4、v0.2/v0.3/v0.4 benchmark 归档；
@@ -568,6 +569,8 @@ G0–G5 全部通过。项目当前状态：
 | 2026-12-08 | 独立 G4 终审 `docs/09-g4-supervisor-review.md`（HEAD `56137d9`） | **G4 通过（G4.PASS）**：并发/取消/退避均硬证明；59 tests；F1–F9 11/11；无新 Must（S1–S8/C1–C5 为 Should） | 进入 v0.5（README/demo/报表/清洗 Should），过 G5 后收尾 |
 | 2026-12-08 | 执行 Agent 提交 v0.5（分支 `feat/v0.5-benchmark-demo`：`README.md`、`scripts/demo.py`、`docs/10-benchmark-report.md`、G4 Should 硬化 S1/S3/S4/S5、S6 部分补齐、S7/C1 + S2/S8 文案统一；**66 tests**；demo 4/4 PASS；v0.2/v0.3/v0.4 benchmark 未退化） | v0.5 交付物已提交，待独立 G5 supervisor 审阅 | 等独立 G5 supervisor 审阅；通过后项目收尾 |
 | 2026-12-08 | 独立 G5 终审 `docs/11`/`docs/12`/`docs/13`（HEAD `5336475` + 文档修订） | **G5 通过（G5.PASS）**：66 tests；demo 4/4；M1–M4 闭环；S6 口径为部分补齐/书面接受 | 项目 v0.5 收尾；可对外展示 |
+| 2026-12-08 | 执行 Agent 提交 v0.6（分支 `feat/v0.6-credibility`，基线 `81c4287`；`feat(v0.6): real crash evidence and credibility  gate: G6`）：P0-1 真实 SIGKILL + 新进程 resume 15/15、P0-2 `docs/15-comparison.md` 对标/定位/12 问答、P0-3 CI/0.6.0/wheel 安装 smoke；**67 tests**；demo 4/4；v0.2/v0.3/v0.4 benchmark 未退化 | v0.6 交付物已提交，**待独立 G6 supervisor 审阅**（执行 Agent 未自宣 G6 通过；远端 CI run `48067500490` py3.11/py3.12 均 success；LICENSE 待用户确认，未提交；未建 tag/Release） | 等独立 G6 supervisor 审阅；通过后由 Lead 补 tag/Release 收尾 |
+| 2026-12-08 | 独立 G6 终审 `docs/17-g6-supervisor-review.md`（HEAD `f9a4c18`） | **G6 通过（G6.PASS）**：67 tests；真实 SIGKILL 15/15；CI py3.11/3.12 green；wheel 安装通过；对标文档完成；无 Must | LICENSE 待用户确认；合并 main 后打 `v0.6.0` tag / Release |
 
 ### 变更记录
 
@@ -584,6 +587,7 @@ G0–G5 全部通过。项目当前状态：
 - 2026-12-08：提交 v0.4 Concurrency+Backoff+Backpressure：59 tests；Benchmark C 实测后台并发峰值 4/20（上限 4）、取消残留进程组 0、429/529 有界退避（max_retries+1 次调用后干净失败）、背压队列深度 <= 上限；F1–F9 11/11 与 G2 两项 benchmark 数值未退化；未越界 v0.5；待独立 G4 supervisor 审阅。
 - 2026-12-08：独立 G4 终审 PASS；并发上限/取消无残留/429 退避上界均硬证明；进入 v0.5。
 - 2026-12-08：v0.5 收尾完成；独立 G5 三轮审阅后 PASS；66 tests、demo 4/4、M1–M4 闭环；S6 为部分补齐/书面接受；项目 v0.5 收尾。
+- 2026-12-08：v0.6 可信度硬化完成；独立 G6 审阅 PASS；真实 SIGKILL 15/15、67 tests、CI green、wheel 可安装；LICENSE/tag/Release 待用户与 Lead 收尾。
 
 ---
 
@@ -658,6 +662,15 @@ G0–G5 全部通过。项目当前状态：
      - **C5（书面接受，写入 README §9 第 11 项）**：后台工具 schema description 非执行正确性问题；未注入 manager 时旧 schema 不变。
   5. **回归证据**：仓库外旧树对照（`git archive 20da0cb` + 本轮 `tests/test_v05_hardening.py`）→ **6 failed / 1 passed**，S1/S3/S4/S5/C1 的回归测试在旧代码上确实失败，当前树全绿；`PYTHONPATH=src:. pytest -q` → **66 passed**（G4 时 59，新增 7 条 v0.5 hardening 回归）；`scripts/demo.py` → 4/4 PASS；`bench_v02_compaction`（48,192 tok / prefix 100% / hit 92.14% / cost 0.002696 / success 100% / broken 0）、`bench_v02_summary_compaction`（100,918 tok / prefix 100% / hit 79.52% / cost 0.008401 / compactions 5/5/5）、`bench_v03_fault_matrix`（11/11、unsafe replay 0、avg_resume_ms≈1.61、integrity ok）、`bench_v04_concurrency_backoff`（Overall PASS，peak 4==cap、residue 0、calls=6/retries=5）均与归档一致。
   6. **未越界**：未改 G3 resume 状态机与 `storage/` 契约；v0.4 改动仅限 S1/S3/S4/S5 必需与 S6 部分测试补齐的 lifecycle/通知/保留/取消语义与 benchmark 硬断言；未新增计划外功能；**不自行宣布 G5 PASS**，交独立 G5 supervisor 审阅。
+
+
+- **G6（v0.6 真实崩溃证据 + 对标定位 + 工程门面）交付证据（分支 `feat/v0.6-credibility`）**：
+  1. **P0-1 真实进程级崩溃**：新增 `benchmarks/v06_crash_worker.py`、`benchmarks/bench_v06_real_sigkill.py`、`tests/test_v06_real_sigkill.py`、`docs/16-v0.6-real-crash-evidence.md`、`benchmarks/results/v06-real-sigkill-report.md`。3 场景（F5-real / F4c-real / F6-real）× 5 次 = **15 次真实 `SIGKILL`**：父进程 `waitpid rc=-9` 15/15、新 OS 进程 `cli resume` pid 均不同 15/15、`dup_side_effects=0`、`unsafe_auto_replays=0`、`lost_results=0`、`integrity_ok=15/15`、`orphan_processes=0`、`retries=0`；连跑 3 次均 15/15。暂停点只在 worker 的测试子类中实现，`src/` 恢复状态机零行为改动；与 in-process F1–F9 的关系在 `docs/16` §5 写明（互补，不替代、不混报）。
+  2. **P0-2 对标与定位**：新增 `docs/15-comparison.md`（Temporal / DBOS / LangGraph 各 ≥2 条官方 URL，访问日期 2026-12-08；9 个对比维度；12 条面试问答；明确"不是新范式、不宣称更好、生产用成熟方案"）；README 仅新增 8–15 行短节并链接该文档；未出现"首个/独创/novel/全面超越/优于 Temporal/优于 DBOS"等过度承诺表述（grep 0 命中）。
+  3. **P0-3 工程门面**：新增 `.github/workflows/ci.yml`（Python 3.11/3.12：pytest、demo、4 个既有 benchmark、v0.6 real-kill、`python -m build` + `twine check` + 干净 venv 安装 wheel 与 CLI smoke）；`pyproject.toml` / `src/mini_harness/__init__.py` / CLI `--version` / README 状态统一为 **0.6.0**；新增 `CHANGELOG.md`；`.gitignore` 补 `dist/`、`build/`、`*.egg-info/`。本地实测：`python -m build` 成功、`twine check` PASSED、全新 venv 安装 wheel 后 `mini-harness --version`=0.6.0、`stats --mock-demo` exit 0、`run --mock` exit 0。**按任务要求未提交 LICENSE**（等用户确认 MIT），未打 tag/建 GitHub Release，均留给 G6 审阅后由 Lead 收尾。**远端 GitHub Actions 实测**：run `48067500490`（commit `92c89bc`）的 `test (py3.11)` 与 `test (py3.12)` 两个 job 均 **success**（<https://github.com/fliu0068-cmyk/mini-harness/actions/runs/48067500490>，2026-12-08）；本地无 Python 3.11，故 3.11 证据以远端 CI 为准。
+  4. **回归证据**：`PYTHONPATH=src:. pytest -q` → **67 passed**（66 + 1 条真实 SIGKILL 回归）；`scripts/demo.py` → 4/4 PASS；`bench_v02_compaction`（48,192 tok / prefix 100% / hit 92.14% / cost 0.002696 / success 100% / broken 0）、`bench_v02_summary_compaction`（100,918 tok / prefix 100% / hit 79.52% / cost 0.008401 / compactions 5/5/5）、`bench_v03_fault_matrix`（11/11、unsafe replay 0、avg_resume≈1.6ms、integrity ok）、`bench_v04_concurrency_backoff`（Overall PASS）均与归档一致。
+  5. **条件项 / 未做**：真实 API benchmark（B）因本机无凭据、无 `.env`，保持 P1 条件项，未做、未写假数据；多进程 SQLite 写边界（F）、文档索引瘦身（E）、LICENSE、PyPI、tag/Release 均未纳入本次提交，留给 Lead/用户决策。
+  6. **未越界**：未改 G3 resume 状态机 / `storage/` 事务契约 / v0.4 并发退避核心；`src/` 仅改版本号与 CLI `--version`；未新增计划外功能；**不自行宣布 G6 PASS**，交独立 G6 supervisor 审阅。
 
 ---
 
