@@ -3,17 +3,17 @@
 > 监管者：Lead Agent（独立于执行 Agent）
 > 对象：`mini-harness`
 > 最后审阅：2026-12-08
-> 当前快照：commit `4925f6d`，只有 `docs/01-boundaries.md` + `pyproject.toml`，**尚无代码**
+> 当前快照：commit `87d4ced`（在 `cfbcabd` 基础上更新状态表）；已有 `02/03/04` 设计契约，**尚无实现代码**
 > 执行 Agent 规则：**每次开始任务、每次提交前，先读本文件；按 P0 → P1 → P2 处理；完成后更新 §10 状态表。**
 
 ---
 
 ## 0. 一句话结论
 
-> **设计方向对、边界好、亮点真实；但目前只是“设计草案”，还没达到可开工标准。**
-> 先把 4 个契约补齐（状态模型、工具契约、缓存前缀定义、评测/故障矩阵），再写代码；否则 v0.2/v0.3 会反复返工。
+> **G0 设计文档已交付，结论为“有条件通过（G0.5）”。**
+> 文档质量 8/10，状态模型/工具契约/故障矩阵已经达到可开工程度；但 C1（缓存前缀指标语义）必须在 v0.2 前修正，C2/C4 在 v0.1 前修正，C3 在 v0.3 前修正。
 
-**当前评分：7.5/10（设计）；可行性：中高；预计 3–4 周。**
+**当前评分：8/10（G0 设计）；实现尚未开始；可行性中高。**
 
 ---
 
@@ -23,11 +23,11 @@
 |---|---:|---|
 | 定位与边界 | 9/10 | 明确不做 GUI/Teams/Cron/SSH/重型中间件，防范围失控 |
 | 两个亮点 | 7.5/10 | 真实、可测，但属于工程正确性，不是新品类 |
-| 可测性 | 7/10 | 有指标意识；但 baseline、公式、故障矩阵未定义 |
-| 技术设计完整度 | 5/10 | 缺状态机、事件模型、工具契约、事务边界 |
-| 计划可行性 | 7/10 | v0.3 范围过大；v0.2/v0.3 都需要拆 |
+| 可测性 | 8/10 | G0 已定义 baseline、公式、故障矩阵；C1 指标语义仍需修正 |
+| 技术设计完整度 | 8/10 | 状态机、事件模型、工具契约、事务边界已补齐；C2/C3/C5 有小缺口 |
+| 计划可行性 | 8/10 | v0.3 已拆分为 v0.3/v0.4/v0.5，范围可控 |
 | 面试故事 | 7.5/10 | 有“0 重复副作用 / 缓存成本”故事，但需要硬数据 |
-| 工程风险控制 | 6/10 | 没写降级/退出条件、缓存不可得时怎么办 |
+| 工程风险控制 | 7/10 | 有降级口径；仍需补超时/缓存不可得的具体退出条件 |
 
 ---
 
@@ -172,6 +172,92 @@ v0.5  Benchmark + Demo + README
 
 ---
 
+## 4.5 G0 审阅结果（2026-12-08，cfbcabd / 87d4ced）
+
+**结论：有条件通过（G0.5）。**
+
+文档质量从 5/10 提升到 **8/10**：
+
+- 状态模型、事务边界、6 个崩溃点、工具三分类都写到了可执行程度；
+- v0.3 已正确拆分为 v0.3/v0.4/v0.5；
+- 没有提前写 `src/`，遵守了 G0 门禁。
+
+但仍有一个**关键指标语义错误**和三个契约缺口，必须在对应阶段前修掉。
+
+### C1（P0，必须在 v0.2 前修）缓存前缀指标语义错误
+
+`02-state-model.md` §6 把 `cacheable_prefix` 定义为：
+
+```text
+system + tools + pinned + stable_history
+```
+
+并把 `prefix_hash` 算在**整个** `cacheable_prefix` 上，`prefix_stable_rate = prefix_changed == 0`。
+
+问题：
+
+- `stable_history` 每轮都会**追加**新消息；
+- 因此整段 `cacheable_prefix` 的 hash 每轮都会变；
+- 但 Prompt Cache 匹配的是**最长公共前缀**，追加消息并不破坏旧前缀的命中；
+- 结果：`full-history` 基线的 `prefix_stable_rate` 也会是 0，与 `04` §2.1 的“全量历史前缀稳定”矛盾；
+- Mock LLM 用“最长公共前缀”算 hit，但指标用“整段 hash 是否相等”，两者不自洽。
+
+**修正要求：**
+
+1. 区分两个 hash：
+   - `core_prefix_hash = system + tools + pinned`（真正要求不变的前缀）；
+   - `full_prefix_hash = cacheable_prefix`（允许 append 增长）。
+2. `prefix_stable_rate` 用 `core_prefix_hash` 是否变化；
+3. `full_prefix_hash` 只用于调试/报表；
+4. Mock 的 `cache_hit_tokens` 用最长公共前缀计算，不要用整段 hash 相等；
+5. `usages` 增加 `core_prefix_changed` / `full_prefix_changed`，不要只有一个 `prefix_changed`。
+
+否则 v0.2 的数据会自相矛盾。
+
+### C2（P1，必须在 v0.1 前修）artifact 元数据表字段缺失
+
+`02` §1 说大输出要保存“路径、字节数、SHA-256、截断预览”，  
+但 `tool_calls` 表只有 `artifact_path`，没有 `artifact_bytes` / `artifact_sha256`。
+
+**修正要求：**
+
+- `tool_calls` 增加 `artifact_bytes INTEGER`、`artifact_sha256 TEXT`；
+- 或明确 `result_text` 中的指针格式包含这两个字段，并在 `03` 写清楚。
+
+### C3（P1，必须在 v0.3 前修）超时语义未定义
+
+`03` 定义了工具分类和崩溃恢复，但没有定义**超时**属于哪种终态：
+
+- `idempotent` 超时：可重试，安全；
+- `keyed-idempotent` 超时：可能已经写入，不能直接标 `failed`，应进 `unknown` 并探测；
+- `unsafe` 超时：必须进 `unknown` + `waiting_human`；
+- `PostToolUse` 超时/失败：工具已成功，不能改 `tool_calls.status`。
+
+**修正要求：**
+
+- 在 `03` 增加“超时矩阵”；
+- 在 `02` 状态机图里明确 `executing --timeout--> unknown` 的条件；
+- 测试矩阵增加 F8（keyed 工具超时）和 F9（unsafe 工具超时）。
+
+### C4（P1，必须在 v0.1 CLI 冻结前修）`resolve` 未进 CLI 契约
+
+`03` §7 定义了 `mini-harness resolve <session_id> <call_id>`，  
+但 `04` §5 只列了 `run / resume / stats`，没有 `resolve`。
+
+**修正要求：**
+
+- `04` §5 补 `resolve` 的字段/退出码/示例；
+- `01` 的 CLI 目录说明补 `resolve`；
+- 明确 `resolve --as succeeded|failed|retry` 的审计事件。
+
+### C5（P2，可在 v0.1 后补）pending human 权限状态
+
+`tool_calls.permission_decision` 有 `pending_human`，但状态机里没有对应的 `tool_calls.status`。  
+需要明确：权限待确认时是 `intent + pending_human`，还是新增 `waiting_human` 状态。  
+建议在 v0.1 实现前二选一并写进 `02`。
+
+---
+
 ## 5. 两个亮点逐项审查
 
 ### 亮点 1：Cache-Stable Context Compaction
@@ -217,7 +303,7 @@ v0.5  Benchmark + Demo + README
 
 | Gate | 必须满足 | 不满足的后果 |
 |---|---|---|
-| **G0 设计门禁** | 02-state-model / 03-tool-contract / 04-benchmark 完成；01-boundaries 拆分 v0.3 | 不允许写 v0.2/v0.3 |
+| **G0 设计门禁** | 02/03/04 完成；01 拆分 v0.3；**C1/C2/C4 修正** | 有条件通过（G0.5）：允许 v0.1 骨架；C1 未修不许做 v0.2；C2/C4 未修不许冻结 v0.1 CLI |
 | **G1 v0.1** | Mock 多轮 + 真实单轮跑通；pytest 全绿；打印 token/耗时/cache | 不允许做 v0.2 |
 | **G2 v0.2** | 三组对照；30–50 轮；prefix hash/命中/成本；配对 0 断裂 | 不允许宣称亮点 |
 | **G3 v0.3** | 故障矩阵 6 点；重复副作用 0；丢失结果 0；resume 时间 | 不允许做 v0.4 |
@@ -228,14 +314,17 @@ v0.5  Benchmark + Demo + README
 
 ## 7. 执行 Agent 的下一步（按顺序）
 
-1. 新增 `docs/02-state-model.md`；
-2. 新增 `docs/03-tool-contract.md`；
-3. 新增 `docs/04-benchmark-and-fault-matrix.md`；
-4. 修改 `docs/01-boundaries.md`：拆分 v0.3 → v0.3/v0.4/v0.5；
-5. 提交 `docs: add state/tool/eval contracts`；
-6. 再开始 v0.1 代码。
+G0 已“有条件通过”，下一步不是继续写设计，而是：
 
-**没有完成 1–5，不要写 `storage/` 和 `context/` 的实现。**
+1. **修 C1**：拆 `core_prefix_hash` / `full_prefix_hash`，改 `04` Mock 命中算法与 `02` `usages` 字段；
+2. **修 C2**：补 `artifact_bytes` / `artifact_sha256`；
+3. **修 C4**：把 `resolve` 写入 `04` CLI 契约与 `01` 目录说明；
+4. 提交 `docs: fix G0 review comments (C1/C2/C4)  gate: G0`；
+5. 开始 v0.1 骨架：`loop / tools / hooks / cli` + Mock LLM + 真实单轮 smoke；
+6. v0.1 结束前修 C5（pending human 状态）；
+7. C3（超时矩阵）在 v0.3 前修。
+
+**G0 条件未闭环前，不要写 v0.2 的 `context/`。**
 
 ---
 
@@ -285,11 +374,13 @@ v0.5  Benchmark + Demo + README
 | 2026-12-08 | init commit `4925f6d` | 设计草案，未达 G0 | 补 02/03/04，拆 v0.3 |
 | 2026-12-08 | 用户确认决策；新增 `AGENTS.md` | 时间/API/CLI 已定；G0 仍未通过 | 执行 Agent 先补 02/03/04，再开工 |
 | 2026-12-08 | 执行 Agent 提交 `cfbcabd`（补齐 `02/03/04`，拆分 `01` v0.3→v0.3/v0.4/v0.5） | G0 交付物已提交，待监管 Agent 审阅（尚未通过，未动 `src/`） | 等监管 Agent 审阅 G0 |
+| 2026-12-08 | 监管审阅 `cfbcabd` + `87d4ced` | **G0.5 有条件通过**：文档 8/10；C1（缓存前缀指标）、C2（artifact 字段）、C4（resolve CLI）需修；C3 在 v0.3 前；C5 在 v0.1 前 | 先修 C1/C2/C4，再开 v0.1 骨架 |
 
 ### 变更记录
 
 - 2026-12-08：创建监管文件；结论 7.5/10；P0 五项；建议先补契约再写代码。
 - 2026-12-08：记录用户决策（不限时间、API 无上限、CLI 优先）；新增执行 Agent 入口 `AGENTS.md`；G0 仍未通过。
+- 2026-12-08：审阅 `cfbcabd`/`87d4ced`，G0 有条件通过；新增 C1–C5，其中 C1 是 v0.2 前必须修的关键指标语义错误。
 
 ---
 
