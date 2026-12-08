@@ -61,6 +61,54 @@ def test_f6_text_only_turn_resume_does_not_recall_llm(tmp_path: Path) -> None:
     assert store.get_session("s_text_f6")["status"] == "completed"
 
 
+def test_tool_turn_checkpoint_then_resume_continues_next_turn(tmp_path: Path) -> None:
+    """R1: a completed tool turn with checkpoint must not finalize the session."""
+    store, reg, hooks = _env(tmp_path)
+    h1 = AgentHarness(
+        llm=MockLLMClient(
+            [
+                ScriptedTurn(
+                    tool_calls=[
+                        ToolCallRequest(
+                            id="tu_toolturn",
+                            name="write_file",
+                            input={"path": "toolturn.txt", "content": "v1"},
+                        )
+                    ]
+                )
+                # Deliberately no second response: simulate crash after TX-7
+                # of the tool turn, before the next turn's LLM call.
+            ]
+        ),
+        tools=reg,
+        hooks=hooks,
+        store=store,
+        workdir=tmp_path,
+        max_turns=1,
+    )
+    first = h1.run("write then finish", session_id="s_tool_turn")
+    assert first.status == "max_turns_reached"
+
+    turn = store.get_latest_turn("s_tool_turn")
+    assert turn is not None and turn["status"] == "completed"
+    assert store.get_checkpoint_for_turn("s_tool_turn", turn["turn_id"]) is not None
+    assert store.get_session("s_tool_turn")["status"] == "active"
+
+    h2 = AgentHarness(
+        llm=MockLLMClient([ScriptedTurn(text="SECOND TURN DONE")]),
+        tools=reg,
+        hooks=hooks,
+        store=store,
+        workdir=tmp_path,
+    )
+    summary = h2.resume("s_tool_turn")
+
+    assert summary.status == "completed"
+    assert summary.final_text == "SECOND TURN DONE"
+    assert len(h2.llm.recorded_requests) == 1  # only the second turn
+    assert store.get_session("s_tool_turn")["status"] == "completed"
+
+
 def test_resume_completed_session_is_noop(tmp_path: Path) -> None:
     """M1 / Should: resuming a fully checkpointed session must not start another LLM turn."""
     store, reg, hooks = _env(tmp_path)

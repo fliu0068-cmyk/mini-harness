@@ -423,8 +423,18 @@ class AgentHarness:
                 session_id, str(latest_turn["turn_id"])
             )
             if cp_for_turn is not None:
-                finalized_turn = latest_turn
-                start_turn_index = int(latest_turn["turn_index"]) + 1
+                # A completed *tool* turn also has a checkpoint, but the session is
+                # not finished: continue with the next turn. Only a text-only
+                # (no tool_use) turn can finalize the session.
+                turn_calls = self.store.get_turn_tool_calls(str(latest_turn["turn_id"]))
+                is_tool_turn = bool(turn_calls) or str(latest_turn.get("stop_reason") or "") == "tool_use"
+                if is_tool_turn:
+                    start_turn_index = int(latest_turn["turn_index"]) + 1
+                else:
+                    if str(sess["status"]) != "completed":
+                        self.store.update_session_status(session_id, "completed")
+                    finalized_turn = latest_turn
+                    start_turn_index = int(latest_turn["turn_index"]) + 1
             else:
                 # TX-3 committed but TX-7 rolled back: reuse the persisted
                 # llm_response and finish TX-7 without another LLM call.
