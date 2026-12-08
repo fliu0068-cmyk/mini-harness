@@ -35,10 +35,10 @@ def test_cli_stats_markdown_and_json(capsys) -> None:
 def test_cli_resume_and_resolve_contract_exit_codes(capsys) -> None:
     rc_resume = main(["resume", "sess_demo"])
     assert rc_resume == 2
-    assert "v0.3" in capsys.readouterr().err
+    assert "error=" in capsys.readouterr().err
 
     rc_resolve = main(["resolve", "sess_demo", "call_1", "--as", "failed", "--note", "checked"])
     assert rc_resolve == 2
     err = capsys.readouterr().err
     assert "call_id=call_1" in err
-    assert "decision=failed" in err
+    assert "error=" in err

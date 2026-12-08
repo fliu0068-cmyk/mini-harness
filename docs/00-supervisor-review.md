@@ -3,19 +3,18 @@
 > 监管者：Lead Agent（独立于执行 Agent）
 > 对象：`mini-harness`
 > 最后审阅：2026-12-08
-> 当前快照：commit `7c166b3`（`feat/v0.2-cache-compaction`）；v0.2 已修复并复审，**G2 通过**
+> 当前快照：commit `0d25448`（`feat/v0.3-resume-idempotency`）；G3 第三轮终审 **PASS**
 > 执行 Agent 规则：**每次开始任务、每次提交前，先读本文件；按 Gate/安全不变量执行；P1/P2 可提出替代方案。**
 
 ---
 
 ## 0. 一句话结论
 
-> **G2 复审：通过（G2.PASS）。**
-> B1（纯 summary compaction benchmark）与 B2（多次压缩合并旧摘要）已修复；22 tests passed；36 轮三组对照可复现。
-> `cache-stable` 在纯摘要场景触发 **5/5/5 次压缩**，token -65.2%、成本 -32.8%、prefix 100%、success 100%、denial 100%、pair 0。
-> 可以进入 v0.3（Resume + Idempotency）；仍有一个 Should：summary 行数无上限，长任务需在 v0.3 前加 cap/merge。
+> **G3 终审：通过（G3.PASS）。**
+> 42 tests passed；F1–F9 11/11 PASS；R1 工具轮 checkpoint 后 continue 已闭环；文本回合 F6、completed resume、M1–M4 均通过独立探针。
+> 可以进入 v0.4（Concurrency + Backoff + Backpressure）；v0.4 单独过 G4，不与已闭环的 G3 resume 逻辑混合。
 
-**当前评分：8.5/10（v0.2 实现，G2 通过）；可行性中高。**
+**当前评分：9/10（v0.3 实现，G3 通过）；可行性中高。**
 
 ---
 
@@ -490,26 +489,24 @@ v0.3 前先把 summary 长度 cap 加到风险/实现清单，不阻塞开工。
 | **G0 设计门禁** | 02/03/04 完成；01 拆分 v0.3；C1–C5 修正 | **通过（G0.PASS）**；允许开始 v0.1 |
 | **G1 v0.1** | Mock 多轮 + 真实单轮跑通；pytest 全绿；打印 token/耗时/cache | **通过（G1.PASS）**；允许开始 v0.2 |
 | **G2 v0.2** | 三组对照；30–50 轮；core/full prefix hash、命中、成本；配对 0 断裂；B1 summary benchmark + B2 多次压缩 | **通过（G2.PASS）**：22 tests；纯摘要 5/5/5 次压缩；B1/B2 已修 |
-| **G3 v0.3** | 故障矩阵 6 点 + F8/F9；重复副作用 0；丢失结果 0；resume 时间 | 不允许做 v0.4 |
-| **G4 v0.4** | 并发 ≤ 上限；429 退避；无无限重试 | 不允许收尾 |
+| **G3 v0.3** | 故障矩阵 6 点 + F8/F9；重复副作用 0；丢失结果 0；resume 时间；R1 文本/工具轮边界 | **通过（G3.PASS）**：42 tests；F1–F9 11/11；R1 闭环 |
+| **G4 v0.4** | 并发 ≤ 上限；429/529 退避；无无限重试 | 不允许收尾 |
 | **G5 收尾** | README + demo 脚本 + benchmark 表 + 已知边界 | 不算完成 |
 
 ---
 
 ## 7. 执行 Agent 的下一步（按顺序）
 
-G2 已通过。下一步进入 v0.3（Resume + Idempotency）：
+G3 已通过。下一步进入 v0.4（Concurrency + Backoff）：
 
-1. 开 `feat/v0.3-resume-idempotency` 分支；
-2. 先实现 SQLite schema（`02` 的 6 张表）+ WAL / TX 边界；
-3. 实现 `ToolCall` 状态机与幂等账本（intent/executing/succeeded/failed/unknown）；
-4. 实现 `resume` + `resolve` CLI（G2 前的占位代码替换掉）；
-5. 补故障注入 F1–F9，特别是 F4b/F4c/F5/F6/F7；
-6. 补 summary cap/merge（G2 的 Should），避免长任务摘要无限增长；
-7. commit `feat(v0.3): crash-consistent resume  gate: G3`；
-8. 更新状态表，等 G3 审阅。
+1. 开 `feat/v0.4-concurrency-backoff` 分支；
+2. 先写 v0.4 设计/验收：`docs/08-v0.4-concurrency.md`（后台任务 API、并发上限、429/529 退避、取消/背压、无残留进程）；
+3. 实现 `BackgroundTaskManager`（Semaphore/线程池、进程组取消、结果队列）；
+4. 实现 LLM 429/529 带抖动指数退避与最大重试；
+5. 补 benchmark：20 个后台命令、max_concurrency=4、取消无残留；Mock 连续 429 的退避序列与上限；
+6. 独立 G4 supervisor 审阅；通过后再做 v0.5。
 
-**G3 通过前，不要开始 v0.4 的并发限流。**
+**G4 通过前，不要做 v0.5 收尾。**
 
 ---
 
@@ -568,6 +565,9 @@ G2 已通过。下一步进入 v0.3（Resume + Idempotency）：
 | 2026-12-08 | 监管复核 `4d18d4c` + `0dd0307` | **G2 打回（G2.FAIL）**：20 tests 与 benchmark 可复现；但 `cache-stable.compactions=0`，未测 summary compaction；重复压缩会覆盖旧摘要 | 先修 B1 summary benchmark + B2 多次压缩摘要合并，重提 `gate: G2` |
 | 2026-12-08 | 执行 Agent 提交 `235e3d9 feat(v0.2): fix summary compaction  gate: G2`（修 B1 纯摘要 36 轮基准 + B2 多次压缩累加不覆盖 + B3 真实 API 三组对照 + B4 压缩次数 min/med/max；22 passed） | G2 修复已提交，待监管 Agent 复核（尚未通过；未动 `storage/`） | 等监管 Agent 复核 G2 |
 | 2026-12-08 | 监管复核 `235e3d9` + `7c166b3` | **G2 通过（G2.PASS）**：22 tests；纯摘要 5/5/5 次压缩；B1/B2 已修；仅剩 summary cap Should | 进入 v0.3 Resume+Idempotency；先补 summary cap |
+| 2026-12-08 | 执行 Agent 提交 `caf8c69 feat(v0.3): crash-consistent resume  gate: G3`（`feat/v0.3-resume-idempotency`：SQLite 6 表 + WAL/TX-1..TX-7 + 状态机 + 幂等探测 + `resume/resolve/stats --db` + F1–F9 11/11 全过 + summary cap；36 passed） | G3 交付物已提交，待监管 Agent 审阅（尚未通过；未动 v0.4 并发限流） | 等监管 Agent 审阅 G3 |
+| 2026-12-08 | Lead 接手执行，修复 G3 独立评审 M1–M4 + 第二轮复审 R1（文本回合 F6、状态机校验、PostToolUse error、指标 N/A、工具轮 checkpoint 后继续下一轮） | 42 tests passed；F1–F9 11/11 PASS；G2 回归无退化；新增 6 条回归测试 | 提交 `gate: G3`，交第三轮 supervisor 复审 |
+| 2026-12-08 | 第三轮独立终审 `docs/07-g3-final-review.md`（HEAD `0d25448`） | **G3 通过（G3.PASS）**：R1 闭环；42 tests；F1–F9 11/11；M1–M4 仍闭环；无新 Must | 进入 v0.4 Concurrency+Backoff；单独过 G4 |
 
 ### 变更记录
 
@@ -577,7 +577,10 @@ G2 已通过。下一步进入 v0.3（Resume + Idempotency）：
 - 2026-12-08：复核 `5946b0b`/`79a6f3d`，C1–C5 已补齐，G0 完全通过；治理原则改为“评审制”，执行 Agent 拥有实现决策权。
 - 2026-12-08：复核 `69b9cae`，G1 通过；真实单轮/工具 smoke 与 13 个单测通过；进入 v0.2。
 - 2026-12-08：复核 `4d18d4c`/`0dd0307`，G2 打回；发现 benchmark 未覆盖 summary compaction（`compactions=0`），以及重复压缩覆盖旧摘要的实现 bug。
+- 2026-12-08：Lead 修复 G3 M1–M4：M1 文本回合 F6 不再重复调 LLM；M2 resolve/状态机统一校验；M3 PostToolUse error 落事件；M4 dup/lost 改为 N/A；41 tests、11/11 fault matrix。
 - 2026-12-08：复核 `235e3d9`/`7c166b3`，G2 通过；22 tests，纯摘要 5/5/5 次压缩，B1/B2 闭环；进入 v0.3。
+- 2026-12-08：修复第二轮 G3 复审 R1：工具轮 checkpoint 后不再误判会话完成；新增工具轮 checkpoint→resume 下一轮测试；42 tests、11/11 fault matrix。
+- 2026-12-08：第三轮独立终审 PASS；G3 通过，进入 v0.4。
 
 ---
 
@@ -610,6 +613,15 @@ G2 已通过。下一步进入 v0.3（Resume + Idempotency）：
   3. **G2-B3（Should，真实 API 对照）**：新增 `bench_v02_compaction.py --real` 三组实时对照（5 轮含 3 个超大文件 + 动态记忆 + Turn 1 硬约束校验）：`full-history` (`40,744 tok / hit 66.92% / $0.004621 / 100%`) vs `naive-truncate` (`18,224 tok / hit 5.62% / $0.005040 / 0%`) vs `cache-stable` (`6,182 tok / hit 78.68% / $0.000603 / 100%`)；结果存档于 `benchmarks/results/v02-compaction-report.md`。
   4. **G2-B4（Could，compaction 统计口径）**：接受并改为报告 `min/med/max`。
   5. **回归验证**：`PYTHONPATH=src:. pytest -v` → **22 passed in 0.91s**，未动 `storage/`。
+
+- **G3（v0.3 Resume + Idempotency）交付与实测证据（commit `caf8c69`，分支 `feat/v0.3-resume-idempotency`）**：
+  1. **回应 G2 剩余 Should（summary 行数上限）**：接受并落地。`CacheStableStrategy` 增加 `max_summary_lines=60` 头尾保留 + 中间合并策略，新增单测 `test_summary_lines_capped_on_long_runs` 验证超长任务摘要有界且保留最早锚点与最新步骤。
+  2. **SQLite 单库持久化与事务边界**：实现 `src/mini_harness/storage/sqlite_store.py`（WAL + `synchronous=FULL` + `foreign_keys=ON`，6 张表完全对齐 `02-state-model.md`，TX-1..TX-7 均走 `BEGIN IMMEDIATE`，非法状态转移抛 `InvalidStateTransitionError`）。
+  3. **工具契约与幂等探测**：为 `write_file` / `edit_file` 绑定内容 SHA-256 探测函数；`bash` 超时显式抛 `TimeoutError` 并转 `unknown` + `waiting_human`，绝不自动重放；CLI `run --db` / `resume` / `resolve` / `stats --db` 全部替换 v0.1 占位并接通 SQLite。
+  4. **验证证据**：
+     - 全量单测：`PYTHONPATH=src:. pytest -v` → **36 passed in 1.13s**。
+     - F1–F9 故障注入矩阵（`benchmarks/bench_v03_fault_matrix.py`，报告存 `benchmarks/results/v03-fault-matrix-report.md`）：**11/11 PASS（100%）**，`dup_side_effects=0`，`unsafe_auto_replays=0`，`lost_results=0`，`avg_resume_ms=1.71ms`，全部用例 `PRAGMA integrity_check=ok`。
+  5. **严格守界**：未实现 v0.4 并发限流与 429 退避。
 
 ---
 

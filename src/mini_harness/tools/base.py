@@ -1,11 +1,19 @@
-"""Tool contract specification and registry (aligned with docs/03-tool-contract.md)."""
+"""Tool contract specification, idempotency probe protocol, and registry (docs/03)."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
 from mini_harness.types import SideEffect
+
+ProbeOutcome = Literal["applied", "not_applied", "conflict"]
+
+
+@dataclass(frozen=True)
+class ProbeResult:
+    status: ProbeOutcome
+    detail: str = ""
 
 
 @dataclass(frozen=True)
@@ -42,24 +50,56 @@ class ToolSpec:
 
 
 class ToolRegistry:
-    """Instance-scoped registry holding tool specs and bound callables."""
+    """Instance-scoped registry holding tool specs, handlers, and optional idempotency probes."""
 
     def __init__(self) -> None:
         self._specs: dict[str, ToolSpec] = {}
         self._handlers: dict[str, Callable[..., str]] = {}
+        self._meta_builders: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {}
+        self._probes: dict[str, Callable[[dict[str, Any], dict[str, Any]], ProbeResult]] = {}
 
-    def register(self, spec: ToolSpec, handler: Callable[..., str]) -> None:
+    def register(
+        self,
+        spec: ToolSpec,
+        handler: Callable[..., str],
+        probe: Callable[[dict[str, Any], dict[str, Any]], ProbeResult] | None = None,
+        prepare_probe_meta: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+    ) -> None:
         if spec.name in self._specs:
             raise ValueError(f"Tool already registered: {spec.name}")
         self._specs[spec.name] = spec
         self._handlers[spec.name] = handler
+        if probe is not None:
+            self._probes[spec.name] = probe
+        if prepare_probe_meta is not None:
+            self._meta_builders[spec.name] = prepare_probe_meta
 
     def get_spec(self, name: str) -> ToolSpec | None:
         return self._specs.get(name)
 
+    def side_effect_map(self) -> dict[str, str]:
+        return {name: spec.side_effect for name, spec in self._specs.items()}
+
     def llm_schemas(self) -> list[dict[str, Any]]:
         """Return deterministically sorted tool schemas to preserve core_prefix_hash."""
         return [self._specs[name].to_llm_schema() for name in sorted(self._specs)]
+
+    def build_probe_meta(self, name: str, arguments: dict[str, Any]) -> dict[str, Any] | None:
+        builder = self._meta_builders.get(name)
+        if builder is None:
+            return None
+        try:
+            return builder(arguments)
+        except Exception:
+            return None
+
+    def probe(
+        self, name: str, arguments: dict[str, Any], expected_meta: dict[str, Any] | None
+    ) -> ProbeResult:
+        probe_fn = self._probes.get(name)
+        if probe_fn is None:
+            return ProbeResult("not_applied", "no probe registered")
+        return probe_fn(arguments, expected_meta or {})
 
     def execute(self, name: str, arguments: dict[str, Any]) -> tuple[bool, str]:
         handler = self._handlers.get(name)
@@ -68,5 +108,7 @@ class ToolRegistry:
         try:
             output = handler(**arguments)
             return True, str(output)
+        except TimeoutError:
+            raise
         except Exception as exc:
             return False, f"Error: {type(exc).__name__}: {exc}"

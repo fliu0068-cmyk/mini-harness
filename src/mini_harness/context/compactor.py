@@ -206,11 +206,13 @@ class CacheStableStrategy:
         artifact_threshold_chars: int = 4000,
         soft_token_threshold: int = 6000,
         keep_recent_turns: int = 3,
+        max_summary_lines: int = 60,
     ) -> None:
         self.artifact_store = ArtifactStore(artifacts_dir)
         self.artifact_threshold_chars = artifact_threshold_chars
         self.soft_token_threshold = soft_token_threshold
         self.keep_recent_turns = keep_recent_turns
+        self.max_summary_lines = max_summary_lines
         self.stats = CompactionStats()
         self._compacted_summary_messages: list[dict[str, Any]] = []
         self._compacted_history_watermark: int = 0
@@ -269,6 +271,21 @@ class CacheStableStrategy:
                 self._accumulated_summary_lines.append(line)
             elif text_snippet:
                 self._accumulated_summary_lines.append(f"- Step {step_no}: {text_snippet}")
+
+        if len(self._accumulated_summary_lines) > self.max_summary_lines:
+            # Bounded cap/merge (G2 Should): keep earliest anchor steps + roll up middle + keep newest steps.
+            head_keep = max(4, self.max_summary_lines // 4)
+            tail_keep = max(4, self.max_summary_lines - head_keep - 1)
+            middle = self._accumulated_summary_lines[head_keep : len(self._accumulated_summary_lines) - tail_keep]
+            merged_note = (
+                f"- [Merged {len(middle)} intermediate steps: "
+                f"{middle[0][:50]} ... {middle[-1][:50]}]"
+            )
+            self._accumulated_summary_lines = (
+                self._accumulated_summary_lines[:head_keep]
+                + [merged_note]
+                + self._accumulated_summary_lines[-tail_keep:]
+            )
 
         summary_body = "[Compacted Earlier Turns Summary]\n" + "\n".join(self._accumulated_summary_lines)
         if self._preserved_denials:

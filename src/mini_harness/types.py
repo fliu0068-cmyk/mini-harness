@@ -123,6 +123,16 @@ class TurnMetrics:
     tools_called: list[str] = field(default_factory=list)
 
 
+@dataclass(frozen=True)
+class ResumeInfo:
+    session_id: str
+    loaded_checkpoint_seq: int
+    replayed_events: int
+    pending_tool_calls: int
+    unknown_unsafe_calls: list[dict[str, Any]]
+    resume_ms: float
+
+
 @dataclass
 class RunSummary:
     session_id: str
@@ -138,3 +148,5 @@ class RunSummary:
     final_text: str
     turn_metrics: list[TurnMetrics] = field(default_factory=list)
     pair_broken_count: int = 0
+    resume_info: ResumeInfo | None = None
+    waiting_calls: list[dict[str, Any]] = field(default_factory=list)

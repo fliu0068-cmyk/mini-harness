@@ -9,8 +9,10 @@ import signal
 import subprocess
 import time
 from pathlib import Path
+from typing import Any
 
-from mini_harness.tools.base import ToolRegistry, ToolSpec
+from mini_harness.tools.base import ProbeResult, ToolRegistry, ToolSpec
+from mini_harness.types import sha256_hex
 
 
 def _resolve_in_workspace(workdir: Path, rel_path: str) -> Path:
@@ -92,6 +94,20 @@ def register_builtin_tools(registry: ToolRegistry, workdir: Path) -> None:
             tmp_path.unlink(missing_ok=True)
         return f"Wrote {len(content)} chars to {path}"
 
+    def prepare_write_probe_meta(args: dict[str, Any]) -> dict[str, Any]:
+        return {"expected_sha256": sha256_hex(str(args.get("content", "")))}
+
+    def probe_write_file(args: dict[str, Any], meta: dict[str, Any]) -> ProbeResult:
+        rel_path = str(args.get("path", ""))
+        expected = meta.get("expected_sha256") or sha256_hex(str(args.get("content", "")))
+        target = _resolve_in_workspace(root, rel_path)
+        if not target.exists():
+            return ProbeResult("not_applied", f"{rel_path} does not exist yet")
+        actual = sha256_hex(target.read_text(encoding="utf-8"))
+        if actual == expected:
+            return ProbeResult("applied", f"Wrote {len(str(args.get('content', '')))} chars to {rel_path}")
+        return ProbeResult("not_applied", f"{rel_path} hash differs from expected")
+
     def edit_file(path: str, old_text: str, new_text: str) -> str:
         target = _resolve_in_workspace(root, path)
         text = target.read_text(encoding="utf-8")
@@ -106,7 +122,33 @@ def register_builtin_tools(registry: ToolRegistry, workdir: Path) -> None:
             tmp_path.unlink(missing_ok=True)
         return f"Edited {path}"
 
-    def bash_tool(command: str) -> str:
+    def prepare_edit_probe_meta(args: dict[str, Any]) -> dict[str, Any]:
+        rel_path = str(args.get("path", ""))
+        old_text = str(args.get("old_text", ""))
+        new_text = str(args.get("new_text", ""))
+        target = _resolve_in_workspace(root, rel_path)
+        if not target.exists():
+            return {}
+        before = target.read_text(encoding="utf-8")
+        before_hash = sha256_hex(before)
+        after_hash = sha256_hex(before.replace(old_text, new_text, 1)) if old_text in before else ""
+        return {"before_hash": before_hash, "after_hash": after_hash}
+
+    def probe_edit_file(args: dict[str, Any], meta: dict[str, Any]) -> ProbeResult:
+        rel_path = str(args.get("path", ""))
+        target = _resolve_in_workspace(root, rel_path)
+        if not target.exists():
+            return ProbeResult("conflict", f"{rel_path} missing during edit probe")
+        actual = sha256_hex(target.read_text(encoding="utf-8"))
+        after_hash = meta.get("after_hash", "")
+        before_hash = meta.get("before_hash", "")
+        if after_hash and actual == after_hash:
+            return ProbeResult("applied", f"Edited {rel_path}")
+        if before_hash and actual == before_hash:
+            return ProbeResult("not_applied", f"{rel_path} still matches before_hash")
+        return ProbeResult("conflict", f"{rel_path} modified externally during recovery")
+
+    def bash_tool(command: str, timeout_s: float = 60.0) -> str:
         popen_kwargs = {} if os.name == "nt" else {"start_new_session": True}
         process = subprocess.Popen(
             command,
@@ -119,14 +161,14 @@ def register_builtin_tools(registry: ToolRegistry, workdir: Path) -> None:
             **popen_kwargs,
         )
         try:
-            stdout, stderr = process.communicate(timeout=60)
+            stdout, stderr = process.communicate(timeout=timeout_s)
             output = (stdout + stderr).strip()
             if process.returncode != 0:
                 return f"Error: exit status {process.returncode}\n{output}"
             return output[:50_000] if output else "(no output)"
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as exc:
             _stop_process_group(process)
-            return "Error: Timeout (60s)"
+            raise TimeoutError(f"bash command timed out after {timeout_s}s") from exc
         finally:
             if process.poll() is None:
                 _stop_process_group(process)
@@ -207,6 +249,8 @@ def register_builtin_tools(registry: ToolRegistry, workdir: Path) -> None:
             max_retries=1,
         ),
         write_file,
+        probe=probe_write_file,
+        prepare_probe_meta=prepare_write_probe_meta,
     )
     registry.register(
         ToolSpec(
@@ -228,6 +272,8 @@ def register_builtin_tools(registry: ToolRegistry, workdir: Path) -> None:
             max_retries=1,
         ),
         edit_file,
+        probe=probe_edit_file,
+        prepare_probe_meta=prepare_edit_probe_meta,
     )
     registry.register(
         ToolSpec(

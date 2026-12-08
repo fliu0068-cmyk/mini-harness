@@ -136,9 +136,12 @@ intent ────────┤
 
 合法转移约束（代码层强制校验，非法转移抛 `InvalidStateTransitionError`）：
 - `intent → blocked_by_hook | waiting_human | executing`
-- `waiting_human → blocked_by_hook | executing`（由 `resolve` 人工决议触发）
+- `waiting_human → blocked_by_hook | executing | intent | succeeded | failed`（由 `resolve` 人工决议触发；`intent` 仅表示人工批准重试）
 - `executing → succeeded | failed | unknown`（`keyed-idempotent` 与 `unsafe` 超时必须转 `unknown`，禁止直接标 `failed`）
-- `unknown → succeeded | failed`（仅在通过幂等探测或人工 `resolve` 确认/补偿后推进）
+- `unknown → succeeded | failed | executing | intent`：
+  - `succeeded/failed`：通过幂等探测或人工 `resolve` 确认/补偿后推进；
+  - `executing`：仅当幂等探测判定 `not_applied`、确认真实副作用未发生时，允许重新执行一次；
+  - `intent`：仅人工 `resolve --retry` 明确批准后重置，等待 resume 执行；
 - `blocked_by_hook`、`succeeded`、`failed` 为终态，禁止再次进入 `executing`。
 
 ### 3.2 `Turn` 状态机
