@@ -3,18 +3,19 @@
 > 监管者：Lead Agent（独立于执行 Agent）
 > 对象：`mini-harness`
 > 最后审阅：2026-12-08
-> 当前快照：commit `0dd0307`（`feat/v0.2-cache-compaction`）；v0.2 已提交，**G2 审阅未通过**
+> 当前快照：commit `7c166b3`（`feat/v0.2-cache-compaction`）；v0.2 已修复并复审，**G2 通过**
 > 执行 Agent 规则：**每次开始任务、每次提交前，先读本文件；按 Gate/安全不变量执行；P1/P2 可提出替代方案。**
 
 ---
 
 ## 0. 一句话结论
 
-> **G2 审阅：不通过（G2.FAIL）。**
-> 20 tests、36 轮三组 benchmark 都能复现；但 benchmark 里 `cache-stable` 的 `compactions=0`，实际收益主要来自大输出外置，不是“上下文压缩”；并且发现**多次压缩会覆盖旧摘要**的实现 bug。
-> 先修 G2-B1（benchmark 未覆盖 summary compaction）与 G2-B2（重复压缩丢失旧摘要），再重提 `gate: G2`。
+> **G2 复审：通过（G2.PASS）。**
+> B1（纯 summary compaction benchmark）与 B2（多次压缩合并旧摘要）已修复；22 tests passed；36 轮三组对照可复现。
+> `cache-stable` 在纯摘要场景触发 **5/5/5 次压缩**，token -65.2%、成本 -32.8%、prefix 100%、success 100%、denial 100%、pair 0。
+> 可以进入 v0.3（Resume + Idempotency）；仍有一个 Should：summary 行数无上限，长任务需在 v0.3 前加 cap/merge。
 
-**当前评分：8/10（v0.2 实现，未过 G2）；可行性中高。**
+**当前评分：8.5/10（v0.2 实现，G2 通过）；可行性中高。**
 
 ---
 
@@ -406,6 +407,41 @@ G2 暂不通过。
 
 ---
 
+## 4.8 G2 复审结果（2026-12-08，235e3d9 / 7c166b3）
+
+**结论：通过（G2.PASS）。**
+
+### 复现证据
+
+- `pytest -q` → **22 passed in 1.34s**；
+- `bench_v02_compaction.py` 可复现：
+  - `cache-stable`：`48,192 tok`，`prefix 100%`，`hit 92.14%`，`cost 0.002696`，`success 100%`，`artifacts=4`，`compactions 1/1/1`；
+- `bench_v02_summary_compaction.py` 可复现：
+  - `cache-stable`：`100,918 tok`（-65.2% vs full），`prefix 100%`，`hit 79.52%`，`cost 0.008401`（-32.8%），`success 100%`，`denial_preserved 100%`，`artifacts=0`，`compactions 5/5/5`；
+- 回归单测 `test_repeated_compactions_merge_without_losing_earlier_summaries` 通过，验证 B2。
+
+### B1/B2 验收
+
+| 项 | 结果 |
+|---|---|
+| B1 summary compaction benchmark | ✅ 纯摘要场景 `compactions 5/5/5`，`artifacts=0`，单测硬断言 `compaction_events > 0` |
+| B2 多次压缩不覆盖旧摘要 | ✅ `_accumulated_summary_lines` 累加 + step 计数器；≥3 次压缩回归测试通过 |
+| B3 真实 API 对照 | ✅ 报告已存档（5 轮三策略；cache-stable 6,182 tok / hit 78.68% / success 100%） |
+| B4 compaction min/med/max | ✅ 表格已改为 `1/1/1`、`5/5/5` |
+
+### 剩余 Should（不阻塞 G2）
+
+1. **summary 行数无上限**：`_accumulated_summary_lines` 会持续增长；36 轮没问题，但更长任务需要 cap/merge 策略；
+2. **真实 API cache-stable 5 轮 `compactions=0`**：真实 API 那次仍主要验证外置；纯 summary 由 Mock benchmark 覆盖，可接受，但报告里要写清；
+3. **naive-truncate 成功率 0% 是刻意设计的对照**：面试时不要把它当成“真实策略效果”，要说明这是反例。
+
+### 结论
+
+G2 达标，允许进入 v0.3（Resume + Idempotency）。  
+v0.3 前先把 summary 长度 cap 加到风险/实现清单，不阻塞开工。
+
+---
+
 ## 5. 两个亮点逐项审查
 
 ### 亮点 1：Cache-Stable Context Compaction
@@ -453,7 +489,7 @@ G2 暂不通过。
 |---|---|---|
 | **G0 设计门禁** | 02/03/04 完成；01 拆分 v0.3；C1–C5 修正 | **通过（G0.PASS）**；允许开始 v0.1 |
 | **G1 v0.1** | Mock 多轮 + 真实单轮跑通；pytest 全绿；打印 token/耗时/cache | **通过（G1.PASS）**；允许开始 v0.2 |
-| **G2 v0.2** | 三组对照；30–50 轮；core/full prefix hash、命中、成本；配对 0 断裂；**B1 summary benchmark + B2 多次压缩** | **打回（G2.FAIL）**：当前 benchmark `compactions=0`，未测 summary；多次压缩覆盖旧摘要 |
+| **G2 v0.2** | 三组对照；30–50 轮；core/full prefix hash、命中、成本；配对 0 断裂；B1 summary benchmark + B2 多次压缩 | **通过（G2.PASS）**：22 tests；纯摘要 5/5/5 次压缩；B1/B2 已修 |
 | **G3 v0.3** | 故障矩阵 6 点 + F8/F9；重复副作用 0；丢失结果 0；resume 时间 | 不允许做 v0.4 |
 | **G4 v0.4** | 并发 ≤ 上限；429 退避；无无限重试 | 不允许收尾 |
 | **G5 收尾** | README + demo 脚本 + benchmark 表 + 已知边界 | 不算完成 |
@@ -462,15 +498,18 @@ G2 暂不通过。
 
 ## 7. 执行 Agent 的下一步（按顺序）
 
-G2 被打回。下一步只做两件 Must：
+G2 已通过。下一步进入 v0.3（Resume + Idempotency）：
 
-1. **修 B1**：新增 summary-compaction benchmark（无大输出 / 调高 artifact 阈值，强制 `compaction_events > 0`），36 轮 × 3 策略 × 3 次，断言 token/cost 降低、success=100%、prefix=100%、pair=0、blocked denial 保留；
-2. **修 B2**：连续多次压缩时合并旧 summary，不覆盖；加 ≥2 次压缩的单测；
-3. 补 G2-B3（10–15 轮真实 API cache-stable run）与 B4（compaction min/median/max）作为 Should/Could；
-4. 重新提交 `feat(v0.2): fix summary compaction  gate: G2`；
-5. 更新状态表，等 G2 复审。
+1. 开 `feat/v0.3-resume-idempotency` 分支；
+2. 先实现 SQLite schema（`02` 的 6 张表）+ WAL / TX 边界；
+3. 实现 `ToolCall` 状态机与幂等账本（intent/executing/succeeded/failed/unknown）；
+4. 实现 `resume` + `resolve` CLI（G2 前的占位代码替换掉）；
+5. 补故障注入 F1–F9，特别是 F4b/F4c/F5/F6/F7；
+6. 补 summary cap/merge（G2 的 Should），避免长任务摘要无限增长；
+7. commit `feat(v0.3): crash-consistent resume  gate: G3`；
+8. 更新状态表，等 G3 审阅。
 
-**G2 通过前，不要开始 v0.3 的 `storage/` 实现。**
+**G3 通过前，不要开始 v0.4 的并发限流。**
 
 ---
 
@@ -484,6 +523,7 @@ G2 被打回。下一步只做两件 Must：
 | LCC 抽取成本高 | 中 | 进度慢 | 只抽 s15/s_full 核心，不追求全功能 |
 | 真实 API 成本 | 中 | 评测预算超 | 先 Mock；真实只跑小样本 |
 | 指标好看但任务变差 | 中 | 省 token 但成功率下降 | 必须同时报成功率/完成率 |
+| summary 无限增长 | 中 | 长任务上下文再次膨胀 | v0.3 前加 cap/merge；benchmark 记录 summary 行数 |
 
 ---
 
@@ -527,6 +567,7 @@ G2 被打回。下一步只做两件 Must：
 | 2026-12-08 | 执行 Agent 提交 `4d18d4c feat(v0.2): cache-stable compaction  gate: G2`（`feat/v0.2-cache-compaction`：三组上下文策略 + 原子外置 + 36 轮 benchmark + 20 项 pytest + 真实 API 多轮验证） | G2 交付物已提交，待监管 Agent 审阅（尚未通过；未动 `storage/`） | 等监管 Agent 审阅 G2 |
 | 2026-12-08 | 监管复核 `4d18d4c` + `0dd0307` | **G2 打回（G2.FAIL）**：20 tests 与 benchmark 可复现；但 `cache-stable.compactions=0`，未测 summary compaction；重复压缩会覆盖旧摘要 | 先修 B1 summary benchmark + B2 多次压缩摘要合并，重提 `gate: G2` |
 | 2026-12-08 | 执行 Agent 提交 `235e3d9 feat(v0.2): fix summary compaction  gate: G2`（修 B1 纯摘要 36 轮基准 + B2 多次压缩累加不覆盖 + B3 真实 API 三组对照 + B4 压缩次数 min/med/max；22 passed） | G2 修复已提交，待监管 Agent 复核（尚未通过；未动 `storage/`） | 等监管 Agent 复核 G2 |
+| 2026-12-08 | 监管复核 `235e3d9` + `7c166b3` | **G2 通过（G2.PASS）**：22 tests；纯摘要 5/5/5 次压缩；B1/B2 已修；仅剩 summary cap Should | 进入 v0.3 Resume+Idempotency；先补 summary cap |
 
 ### 变更记录
 
@@ -536,6 +577,7 @@ G2 被打回。下一步只做两件 Must：
 - 2026-12-08：复核 `5946b0b`/`79a6f3d`，C1–C5 已补齐，G0 完全通过；治理原则改为“评审制”，执行 Agent 拥有实现决策权。
 - 2026-12-08：复核 `69b9cae`，G1 通过；真实单轮/工具 smoke 与 13 个单测通过；进入 v0.2。
 - 2026-12-08：复核 `4d18d4c`/`0dd0307`，G2 打回；发现 benchmark 未覆盖 summary compaction（`compactions=0`），以及重复压缩覆盖旧摘要的实现 bug。
+- 2026-12-08：复核 `235e3d9`/`7c166b3`，G2 通过；22 tests，纯摘要 5/5/5 次压缩，B1/B2 闭环；进入 v0.3。
 
 ---
 
