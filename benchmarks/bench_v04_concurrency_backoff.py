@@ -118,6 +118,9 @@ def bench_concurrency(workdir: Path, commands: int = 20, max_concurrency: int = 
         manager.shutdown()
     child = _parse_child_log(log)
     succeeded = sum(1 for task in tasks if task.state is TaskState.SUCCEEDED)
+    # S7: a serial implementation would also satisfy ``<= cap``; require that the
+    # measured peak actually reaches the configured concurrency (real parallelism).
+    peak_reached = peak_active == max_concurrency and child["peak"] == max_concurrency
     return {
         "commands": commands,
         "max_concurrency": max_concurrency,
@@ -128,6 +131,7 @@ def bench_concurrency(workdir: Path, commands: int = 20, max_concurrency: int = 
         "child_ends": child["ends"],
         "elapsed_s": elapsed,
         "cap_ok": peak_active <= max_concurrency and child["peak"] <= max_concurrency,
+        "peak_reached": peak_reached,
         "all_succeeded": succeeded == commands,
         "balanced": child["starts"] == commands and child["ends"] == commands,
     }
@@ -325,6 +329,7 @@ def format_markdown(results: dict[str, Any]) -> str:
         f"| succeeded | {conc['succeeded']} | == 20 | {_check(conc['all_succeeded'])} |",
         f"| manager peak active | {conc['manager_peak_active']} | <= 4 | {_check(conc['manager_peak_active'] <= 4)} |",
         f"| child-log peak concurrency | {conc['child_log_peak']} | <= 4 | {_check(conc['child_log_peak'] <= 4)} |",
+        f"| concurrency actually reached | {_check(conc['peak_reached'])} | peak == 4 (both counters) | {_check(conc['peak_reached'])} |",
         f"| child START / END | {conc['child_starts']} / {conc['child_ends']} | 20 / 20 | {_check(conc['balanced'])} |",
         f"| wall time | {conc['elapsed_s']} s | N/A | - |",
         "",
@@ -381,6 +386,7 @@ def format_markdown(results: dict[str, Any]) -> str:
     ]
     all_ok = (
         conc["cap_ok"]
+        and conc["peak_reached"]
         and conc["all_succeeded"]
         and cancel["ok"]
         and b429["no_infinite_retry"]
@@ -395,7 +401,8 @@ def format_markdown(results: dict[str, Any]) -> str:
     lines += [
         f"- **Overall**: {_check(all_ok)}",
         f"- **Concurrency cap**: manager peak {conc['manager_peak_active']} / child-log peak "
-        f"{conc['child_log_peak']} (both <= {conc['max_concurrency']})",
+        f"{conc['child_log_peak']} (both <= {conc['max_concurrency']}, peak reached: "
+        f"{conc['peak_reached']})",
         f"- **Cancel residue**: {cancel['residual_process_groups']} process groups left",
         f"- **Backoff**: bounded at {b429['provider_calls']} provider calls for max_retries="
         f"{b429['max_retries']}; clean failure, no infinite loop",
@@ -424,6 +431,7 @@ def main(argv: list[str] | None = None) -> int:
         print(markdown)
     all_ok = (
         results["concurrency"]["cap_ok"]
+        and results["concurrency"]["peak_reached"]
         and results["concurrency"]["all_succeeded"]
         and results["cancel"]["ok"]
         and results["backoff_429"]["no_infinite_retry"]
