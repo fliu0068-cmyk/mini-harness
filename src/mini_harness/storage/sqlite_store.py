@@ -22,9 +22,11 @@ class InvalidStateTransitionError(RuntimeError):
 # Exact state machine transitions from docs/02-state-model.md §3.1
 TOOL_CALL_TRANSITIONS: dict[str, set[str]] = {
     "intent": {"blocked_by_hook", "waiting_human", "executing"},
-    "waiting_human": {"blocked_by_hook", "executing"},
+    # waiting_human can be resolved by a human: deny, approve-execute, or reset-to-intent.
+    "waiting_human": {"blocked_by_hook", "executing", "intent", "succeeded", "failed"},
     "executing": {"succeeded", "failed", "unknown"},
-    "unknown": {"succeeded", "failed", "executing"},  # executing only via explicit probe/retry/resolve
+    # unknown may be resolved by probe/manual decision, or explicitly retried by a human.
+    "unknown": {"succeeded", "failed", "executing", "intent"},
     "blocked_by_hook": set(),  # terminal
     "succeeded": set(),  # terminal
     "failed": set(),  # terminal
@@ -693,7 +695,16 @@ class SQLiteStore:
                 )
 
             if decision == "retry":
-                new_status = "intent" if prev_status == "waiting_human" else "intent"
+                new_status = "intent"
+            elif decision == "succeeded":
+                new_status = "succeeded"
+            else:
+                new_status = "failed"
+
+            # M2: every resolve transition must go through the same state-machine validator.
+            self._validate_transition(prev_status, new_status)
+
+            if decision == "retry":
                 # Explicit human sign-off resets to intent with allow so next resume executes once.
                 conn.execute(
                     """
@@ -705,7 +716,6 @@ class SQLiteStore:
                 )
                 next_action = "run `mini-harness resume` to execute approved call"
             elif decision == "succeeded":
-                new_status = "succeeded"
                 result_text = note or "Resolved by human as succeeded."
                 conn.execute(
                     """
@@ -717,7 +727,6 @@ class SQLiteStore:
                 )
                 next_action = "run `mini-harness resume` to continue session"
             else:
-                new_status = "failed"
                 result_text = note or "Resolved by human as failed."
                 conn.execute(
                     """
@@ -774,6 +783,23 @@ class SQLiteStore:
                 LIMIT 1
                 """,
                 (session_id,),
+            ).fetchone()
+            return dict(row) if row else None
+        finally:
+            conn.close()
+
+    def get_checkpoint_for_turn(self, session_id: str, turn_id: str) -> dict[str, Any] | None:
+        """Return the checkpoint for a specific turn, if TX-7 committed it (M1)."""
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                """
+                SELECT * FROM checkpoints
+                WHERE session_id = ? AND turn_id = ?
+                ORDER BY event_seq DESC, rowid DESC
+                LIMIT 1
+                """,
+                (session_id, turn_id),
             ).fetchone()
             return dict(row) if row else None
         finally:
@@ -888,7 +914,10 @@ class SQLiteStore:
             "cache_hit_rate": round(cache_hit_rate, 4) if cache_hit_rate is not None else None,
             "median_cost_usd": total_cost,
             "success_rate": 1.0 if sess["status"] == "completed" else 0.0,
-            "broken_pairs": 0,
-            "dup_side_effects": 0,
-            "lost_results": 0,
+            # M4: these require execution-level counters not present in the ledger.
+            # Do NOT fabricate 0; report N/A until v0.3 has a real measurement source.
+            "broken_pairs": None,
+            "dup_side_effects": None,
+            "lost_results": None,
+            "measurement_note": "N/A: no execution-level duplicate/lost counter yet; fault matrix asserts behavior via pass/fail",
         }

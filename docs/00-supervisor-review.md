@@ -569,6 +569,7 @@ G2 已通过。下一步进入 v0.3（Resume + Idempotency）：
 | 2026-12-08 | 执行 Agent 提交 `235e3d9 feat(v0.2): fix summary compaction  gate: G2`（修 B1 纯摘要 36 轮基准 + B2 多次压缩累加不覆盖 + B3 真实 API 三组对照 + B4 压缩次数 min/med/max；22 passed） | G2 修复已提交，待监管 Agent 复核（尚未通过；未动 `storage/`） | 等监管 Agent 复核 G2 |
 | 2026-12-08 | 监管复核 `235e3d9` + `7c166b3` | **G2 通过（G2.PASS）**：22 tests；纯摘要 5/5/5 次压缩；B1/B2 已修；仅剩 summary cap Should | 进入 v0.3 Resume+Idempotency；先补 summary cap |
 | 2026-12-08 | 执行 Agent 提交 `caf8c69 feat(v0.3): crash-consistent resume  gate: G3`（`feat/v0.3-resume-idempotency`：SQLite 6 表 + WAL/TX-1..TX-7 + 状态机 + 幂等探测 + `resume/resolve/stats --db` + F1–F9 11/11 全过 + summary cap；36 passed） | G3 交付物已提交，待监管 Agent 审阅（尚未通过；未动 v0.4 并发限流） | 等监管 Agent 审阅 G3 |
+| 2026-12-08 | Lead 接手执行，修复 G3 獨立評審的 M1–M4（文本回合 F6、状态机校验、PostToolUse error、指标 N/A） | 41 tests passed；F1–F9 11/11 PASS；新增 5 条回归测试 | 提交 `gate: G3`，交新 supervisor 复审 |
 
 ### 变更记录
 
@@ -578,6 +579,7 @@ G2 已通过。下一步进入 v0.3（Resume + Idempotency）：
 - 2026-12-08：复核 `5946b0b`/`79a6f3d`，C1–C5 已补齐，G0 完全通过；治理原则改为“评审制”，执行 Agent 拥有实现决策权。
 - 2026-12-08：复核 `69b9cae`，G1 通过；真实单轮/工具 smoke 与 13 个单测通过；进入 v0.2。
 - 2026-12-08：复核 `4d18d4c`/`0dd0307`，G2 打回；发现 benchmark 未覆盖 summary compaction（`compactions=0`），以及重复压缩覆盖旧摘要的实现 bug。
+- 2026-12-08：Lead 修复 G3 M1–M4：M1 文本回合 F6 不再重复调 LLM；M2 resolve/状态机统一校验；M3 PostToolUse error 落事件；M4 dup/lost 改为 N/A；41 tests、11/11 fault matrix。
 - 2026-12-08：复核 `235e3d9`/`7c166b3`，G2 通过；22 tests，纯摘要 5/5/5 次压缩，B1/B2 闭环；进入 v0.3。
 
 ---

@@ -54,6 +54,10 @@ def format_stats_row(row: dict[str, Any], as_json: bool = False) -> str:
     if as_json:
         return json.dumps(row, ensure_ascii=False, indent=2)
     hit_rate = f"{row['cache_hit_rate']:.2%}" if row["cache_hit_rate"] is not None else "N/A"
+
+    def opt(value: Any) -> str:
+        return "N/A" if value is None else str(value)
+
     header = (
         "| strategy | runs | median_in_tok | prefix_stable_rate | cache_hit_rate | "
         "median_cost_usd | success_rate | broken_pairs | dup_side_effects | lost_results |"
@@ -62,8 +66,8 @@ def format_stats_row(row: dict[str, Any], as_json: bool = False) -> str:
     line = (
         f"| {row['strategy']} | {row['runs']} | {row['median_in_tok']} | "
         f"{row['prefix_stable_rate']:.2%} | {hit_rate} | {row['median_cost_usd']:.6f} | "
-        f"{row['success_rate']:.2%} | {row['broken_pairs']} | "
-        f"{row['dup_side_effects']} | {row['lost_results']} |"
+        f"{row['success_rate']:.2%} | {opt(row.get('broken_pairs'))} | "
+        f"{opt(row.get('dup_side_effects'))} | {opt(row.get('lost_results'))} |"
     )
     return "\n".join([header, sep, line])
 
@@ -78,8 +82,9 @@ def format_stats_table(strategy: str, summary: RunSummary, as_json: bool = False
         "median_cost_usd": summary.total_cost_usd,
         "success_rate": 1.0 if summary.status == "completed" else 0.0,
         "broken_pairs": summary.pair_broken_count,
-        "dup_side_effects": 0,
-        "lost_results": 0,
+        # M4: single-run summary has no execution-level duplicate/lost counter; do not fake 0.
+        "dup_side_effects": None,
+        "lost_results": None,
     }
     return format_stats_row(row, as_json=as_json)
 

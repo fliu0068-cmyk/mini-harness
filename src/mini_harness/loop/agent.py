@@ -346,10 +346,9 @@ class AgentHarness:
         )
 
         # PostToolUse hook failures are logged as events(error), NEVER mutating tool_calls.status (C3/P1-3).
-        try:
-            self.hooks.fire_post_tool(tc_req, succeeded, raw_output)
-        except Exception as exc:
-            self.store.record_post_tool_error(session_id, turn_id, call_id, str(exc))
+        # HookManager.fire_post_tool already catches hook exceptions and returns their messages.
+        for hook_error in self.hooks.fire_post_tool(tc_req, succeeded, raw_output):
+            self.store.record_post_tool_error(session_id, turn_id, call_id, hook_error)
 
         return final_status, processed
 
@@ -414,10 +413,23 @@ class AgentHarness:
         unknown_unsafe: list[dict[str, Any]] = []
 
         resume_turn: dict[str, Any] | None = None
+        finalized_turn: dict[str, Any] | None = None
         if latest_turn is None:
             start_turn_index = 1
         elif latest_turn["status"] == "completed":
-            start_turn_index = int(latest_turn["turn_index"]) + 1
+            # M1: completed is not enough. Only a committed TX-7 checkpoint proves
+            # the turn (including a text-only final answer) is durable.
+            cp_for_turn = self.store.get_checkpoint_for_turn(
+                session_id, str(latest_turn["turn_id"])
+            )
+            if cp_for_turn is not None:
+                finalized_turn = latest_turn
+                start_turn_index = int(latest_turn["turn_index"]) + 1
+            else:
+                # TX-3 committed but TX-7 rolled back: reuse the persisted
+                # llm_response and finish TX-7 without another LLM call.
+                resume_turn = latest_turn
+                start_turn_index = int(latest_turn["turn_index"])
         else:
             resume_turn = latest_turn
             start_turn_index = int(latest_turn["turn_index"])
@@ -437,6 +449,25 @@ class AgentHarness:
             unknown_unsafe_calls=unknown_unsafe,
             resume_ms=resume_ms,
         )
+
+        if finalized_turn is not None:
+            # Already fully checkpointed: resume is a no-op, never extra LLM/tool work.
+            evt = self.store.get_turn_llm_response_event(str(finalized_turn["turn_id"]))
+            final_text = str(evt["payload"].get("text", "")) if evt else ""
+            return RunSummary(
+                session_id=session_id,
+                status="completed",
+                turns=0,
+                total_input_tokens=0,
+                total_output_tokens=0,
+                total_cache_hit_tokens=None,
+                total_cache_miss_tokens=None,
+                prefix_stable_rate=1.0,
+                cache_hit_rate=None,
+                total_cost_usd=0.0,
+                final_text=final_text,
+                resume_info=rinfo,
+            )
 
         return self._run_loop(
             session_id=session_id,

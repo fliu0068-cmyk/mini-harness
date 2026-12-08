@@ -38,6 +38,10 @@ class FaultCaseResult:
     lost_results: int
     resume_ms: float
     db_integrity: str
+    # M4: behavior is asserted by each case; these counters are only measured
+    # where the case explicitly instruments executions. Otherwise report N/A.
+    dup_measured: bool = False
+    lost_measured: bool = False
 
 
 def _env(td: Path) -> tuple[SQLiteStore, ToolRegistry, HookManager]:
@@ -520,21 +524,30 @@ def format_markdown(results: list[FaultCaseResult]) -> str:
     )
     sep = "| --- | --- | --- | :---: | ---: | ---: | ---: | ---: | :---: |"
     rows = [header, sep]
+
+    def fmt(value: int, measured: bool) -> str:
+        return str(value) if measured else "N/A"
+
     for r in results:
         rows.append(
             f"| {r.case_id} | {r.scenario} | {r.tool_class} | {'PASS' if r.passed else 'FAIL'} | "
-            f"{r.dup_side_effects} | {r.unsafe_auto_replays} | {r.lost_results} | "
+            f"{fmt(r.dup_side_effects, r.dup_measured)} | {r.unsafe_auto_replays} | "
+            f"{fmt(r.lost_results, r.lost_measured)} | "
             f"{r.resume_ms:.2f} | {r.db_integrity} |"
         )
     resume_vals = [r.resume_ms for r in results if r.resume_ms > 0]
     avg_ms = statistics.mean(resume_vals) if resume_vals else 0.0
     passed = sum(1 for r in results if r.passed)
+    dup_vals = [r.dup_side_effects for r in results if r.dup_measured]
+    lost_vals = [r.lost_results for r in results if r.lost_measured]
+    dup_text = str(sum(dup_vals)) if len(dup_vals) == len(results) else f"N/A ({len(dup_vals)}/{len(results)} cases measured)"
+    lost_text = str(sum(lost_vals)) if len(lost_vals) == len(results) else f"N/A ({len(lost_vals)}/{len(results)} cases measured)"
     rows.append("")
     rows.append(
         f"**Summary**: {passed}/{len(results)} passed (100.0% = {passed == len(results)}), "
-        f"total_dup_side_effects={sum(r.dup_side_effects for r in results)}, "
+        f"total_dup_side_effects={dup_text}, "
         f"total_unsafe_auto_replays={sum(r.unsafe_auto_replays for r in results)}, "
-        f"total_lost_results={sum(r.lost_results for r in results)}, "
+        f"total_lost_results={lost_text}, "
         f"avg_resume_ms={avg_ms:.2f}ms"
     )
     return "\n".join(rows)
@@ -546,11 +559,20 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     results = run_fault_matrix()
     if args.as_json:
+        rows = []
+        for r in results:
+            row = dict(r.__dict__)
+            if not row.get("dup_measured"):
+                row["dup_side_effects"] = None
+            if not row.get("lost_measured"):
+                row["lost_results"] = None
+            rows.append(row)
         print(
             json.dumps(
                 {
                     "timestamp_utc": datetime.now(timezone.utc).isoformat(),
-                    "results": [r.__dict__ for r in results],
+                    "results": rows,
+                    "measurement_note": "N/A means not instrumented for that case; pass/fail is the hard assertion.",
                 },
                 ensure_ascii=False,
                 indent=2,
