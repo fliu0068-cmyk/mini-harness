@@ -3,19 +3,18 @@
 > 监管者：Lead Agent（独立于执行 Agent）
 > 对象：`mini-harness`
 > 最后审阅：2026-12-08
-> 当前快照：commit `7c166b3`（`feat/v0.2-cache-compaction`）；v0.2 已修复并复审，**G2 通过**
+> 当前快照：commit `0d25448`（`feat/v0.3-resume-idempotency`）；G3 第三轮终审 **PASS**
 > 执行 Agent 规则：**每次开始任务、每次提交前，先读本文件；按 Gate/安全不变量执行；P1/P2 可提出替代方案。**
 
 ---
 
 ## 0. 一句话结论
 
-> **G2 复审：通过（G2.PASS）。**
-> B1（纯 summary compaction benchmark）与 B2（多次压缩合并旧摘要）已修复；22 tests passed；36 轮三组对照可复现。
-> `cache-stable` 在纯摘要场景触发 **5/5/5 次压缩**，token -65.2%、成本 -32.8%、prefix 100%、success 100%、denial 100%、pair 0。
-> 可以进入 v0.3（Resume + Idempotency）；仍有一个 Should：summary 行数无上限，长任务需在 v0.3 前加 cap/merge。
+> **G3 终审：通过（G3.PASS）。**
+> 42 tests passed；F1–F9 11/11 PASS；R1 工具轮 checkpoint 后 continue 已闭环；文本回合 F6、completed resume、M1–M4 均通过独立探针。
+> 可以进入 v0.4（Concurrency + Backoff + Backpressure）；v0.4 单独过 G4，不与已闭环的 G3 resume 逻辑混合。
 
-**当前评分：8.5/10（v0.2 实现，G2 通过）；可行性中高。**
+**当前评分：9/10（v0.3 实现，G3 通过）；可行性中高。**
 
 ---
 
@@ -570,6 +569,7 @@ G2 已通过。下一步进入 v0.3（Resume + Idempotency）：
 | 2026-12-08 | 监管复核 `235e3d9` + `7c166b3` | **G2 通过（G2.PASS）**：22 tests；纯摘要 5/5/5 次压缩；B1/B2 已修；仅剩 summary cap Should | 进入 v0.3 Resume+Idempotency；先补 summary cap |
 | 2026-12-08 | 执行 Agent 提交 `caf8c69 feat(v0.3): crash-consistent resume  gate: G3`（`feat/v0.3-resume-idempotency`：SQLite 6 表 + WAL/TX-1..TX-7 + 状态机 + 幂等探测 + `resume/resolve/stats --db` + F1–F9 11/11 全过 + summary cap；36 passed） | G3 交付物已提交，待监管 Agent 审阅（尚未通过；未动 v0.4 并发限流） | 等监管 Agent 审阅 G3 |
 | 2026-12-08 | Lead 接手执行，修复 G3 独立评审 M1–M4 + 第二轮复审 R1（文本回合 F6、状态机校验、PostToolUse error、指标 N/A、工具轮 checkpoint 后继续下一轮） | 42 tests passed；F1–F9 11/11 PASS；G2 回归无退化；新增 6 条回归测试 | 提交 `gate: G3`，交第三轮 supervisor 复审 |
+| 2026-12-08 | 第三轮独立终审 `docs/07-g3-final-review.md`（HEAD `0d25448`） | **G3 通过（G3.PASS）**：R1 闭环；42 tests；F1–F9 11/11；M1–M4 仍闭环；无新 Must | 进入 v0.4 Concurrency+Backoff；单独过 G4 |
 
 ### 变更记录
 
@@ -582,6 +582,7 @@ G2 已通过。下一步进入 v0.3（Resume + Idempotency）：
 - 2026-12-08：Lead 修复 G3 M1–M4：M1 文本回合 F6 不再重复调 LLM；M2 resolve/状态机统一校验；M3 PostToolUse error 落事件；M4 dup/lost 改为 N/A；41 tests、11/11 fault matrix。
 - 2026-12-08：复核 `235e3d9`/`7c166b3`，G2 通过；22 tests，纯摘要 5/5/5 次压缩，B1/B2 闭环；进入 v0.3。
 - 2026-12-08：修复第二轮 G3 复审 R1：工具轮 checkpoint 后不再误判会话完成；新增工具轮 checkpoint→resume 下一轮测试；42 tests、11/11 fault matrix。
+- 2026-12-08：第三轮独立终审 PASS；G3 通过，进入 v0.4。
 
 ---
 
