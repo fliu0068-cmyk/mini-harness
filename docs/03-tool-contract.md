@@ -71,8 +71,13 @@ idempotency_key  = sha256(f"{session_id}|{turn_id}|{tool_use_id}|{tool_name}|{ca
 | `write_file` | `keyed-idempotent` | True | True（写前留 `.bak` 快照） | 15s | 1 | 采用“写临时文件 + `os.replace` 原子替换”；恢复探测比对目标文件当前 SHA-256 与预期写入内容 SHA-256：一致即补记 `succeeded`，不一致则重放 |
 | `edit_file` | `keyed-idempotent` | True | True（写前留 `.bak` 快照） | 15s | 1 | 写前记录原文件哈希 `before_hash` 与预期替换后哈希 `after_hash`；恢复探测若当前文件哈希 == `after_hash` 则补记 `succeeded`（不重复替换），若 == `before_hash` 则安全重放；若都不匹配（被外部篡改）则标 `failed` 交人工 |
 | `bash` | `unsafe` | False | False | 60s | 0 | 崩溃或超时后无法保证命令未产生外部/文件系统副作用，**一律标 `unknown` 并挂起 `waiting_human`**，人工核对后通过 `resolve` 决议 |
+| `bash_background`（v0.4） | `unsafe` | False | False | 60s | 0 | 后台命令，进程组独立；崩溃/超时同样**一律标 `unknown` 并挂起 `waiting_human`**，绝不自动重放；提交/收集/取消见 `docs/08` §1.7 |
+| `bash_collect`（v0.4） | `idempotent` | False | False | 10s | 1 | 按 `task_id` 只读查询后台任务状态/输出，可安全重放 |
+| `bash_cancel`（v0.4） | `unsafe` | False | False | 10s | 0 | 终止后台任务整个进程组；保守按 `unsafe` 登记，不自动重放；重复取消幂等（终态返回 `False`） |
 
 > 说明：v0.4 并发限流引入的后台命令执行（`bash_background`）沿用 `unsafe` 契约，不自动重放。
+> 后台工具仅在调用方显式传入 `BackgroundTaskManager` 时注册（`register_builtin_tools(..., background_manager=...)`）；
+> 未传入时工具集合与 v0.2/v0.3 完全一致，以保证旧 benchmark 基线不漂移。
 
 ---
 

@@ -93,7 +93,7 @@ def make_workspace_permission_hook(
                     reason=f"Permission denied: path escapes workspace ({raw_path})",
                 )
 
-        if call.name == "bash":
+        if call.name in ("bash", "bash_background"):
             command = str(call.input.get("command", ""))
             for pattern in DENY_PATTERNS:
                 if pattern in command:
