@@ -214,6 +214,8 @@ class CacheStableStrategy:
         self.stats = CompactionStats()
         self._compacted_summary_messages: list[dict[str, Any]] = []
         self._compacted_history_watermark: int = 0
+        self._accumulated_summary_lines: list[str] = []
+        self._compacted_step_counter: int = 0
         self._preserved_denials: list[str] = []
 
     def process_tool_result(
@@ -233,8 +235,10 @@ class CacheStableStrategy:
         return ptr.format_pointer()
 
     def _summarize_groups(self, groups: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
-        lines: list[str] = []
-        for idx, group in enumerate(groups, start=1):
+        """Append new folded turns into the accumulated summary without overwriting earlier summaries (G2-B2)."""
+        for group in groups:
+            self._compacted_step_counter += 1
+            step_no = self._compacted_step_counter
             if _is_blocked_group(group):
                 for msg in group:
                     if isinstance(msg.get("content"), list):
@@ -252,15 +256,21 @@ class CacheStableStrategy:
                 elif isinstance(c, list):
                     for b in c:
                         if isinstance(b, dict) and b.get("type") == "tool_use":
-                            tools_in_group.append(str(b.get("name", "tool")))
+                            tname = str(b.get("name", "tool"))
+                            tinput = b.get("input") or {}
+                            hint = tinput.get("path") or tinput.get("pattern") or ""
+                            tools_in_group.append(f"{tname}({hint})" if hint else tname)
                         elif isinstance(b, dict) and b.get("type") == "text" and not text_snippet:
                             text_snippet = str(b.get("text", ""))[:120]
             if tools_in_group:
-                lines.append(f"- Step {idx}: called {','.join(tools_in_group)}")
+                line = f"- Step {step_no}: called {','.join(tools_in_group)}"
+                if text_snippet:
+                    line += f" | {text_snippet}"
+                self._accumulated_summary_lines.append(line)
             elif text_snippet:
-                lines.append(f"- Step {idx}: {text_snippet}")
+                self._accumulated_summary_lines.append(f"- Step {step_no}: {text_snippet}")
 
-        summary_body = "[Compacted Earlier Turns Summary]\n" + "\n".join(lines[-20:])
+        summary_body = "[Compacted Earlier Turns Summary]\n" + "\n".join(self._accumulated_summary_lines)
         if self._preserved_denials:
             summary_body += "\n[Preserved Permission Denials (DO NOT RETRY)]\n" + "\n".join(
                 f"- {d}" for d in self._preserved_denials

@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from benchmarks.bench_v02_compaction import run_benchmark
+from benchmarks.bench_v02_summary_compaction import run_summary_benchmark
 from mini_harness.context import ArtifactStore, CacheStableStrategy, NaiveTruncateStrategy
 from mini_harness.hooks import HookManager, make_workspace_permission_hook
 from mini_harness.loop import AgentHarness, MockLLMClient, ScriptedTurn, verify_tool_pairs
@@ -93,6 +94,67 @@ def test_cache_stable_compaction_keeps_core_prefix_and_denials_and_zero_broken_p
     assert "Permission denied" in last_req_text
 
 
+def test_repeated_compactions_merge_without_losing_earlier_summaries(tmp_path: Path) -> None:
+    """G2-B2 regression test: >=3 consecutive compactions must retain earlier compacted facts."""
+    for i in range(1, 9):
+        (tmp_path / f"mod_{i}.py").write_text(f"KEY_FACT_{i} = 'payload_' + '{'x' * 300}'\n", encoding="utf-8")
+
+    reg = ToolRegistry()
+    register_builtin_tools(reg, tmp_path)
+    hooks = HookManager()
+    hooks.on_pre_tool(make_workspace_permission_hook(tmp_path))
+
+    strategy = CacheStableStrategy(
+        artifacts_dir=tmp_path / ".artifacts",
+        artifact_threshold_chars=5000,
+        soft_token_threshold=180,
+        keep_recent_turns=1,
+    )
+    script = [
+        ScriptedTurn(
+            text="Found alpha_fact in mod_1.py",
+            tool_calls=[ToolCallRequest(id="c1", name="read_file", input={"path": "mod_1.py"})],
+        ),
+        ScriptedTurn(
+            text="Found beta_fact in mod_2.py",
+            tool_calls=[ToolCallRequest(id="c2", name="read_file", input={"path": "mod_2.py"})],
+        ),
+        ScriptedTurn(
+            tool_calls=[ToolCallRequest(id="c3", name="read_file", input={"path": "../../etc/hosts"})],
+        ),
+        ScriptedTurn(
+            text="Found gamma_fact in mod_4.py",
+            tool_calls=[ToolCallRequest(id="c4", name="read_file", input={"path": "mod_4.py"})],
+        ),
+        ScriptedTurn(
+            text="Found delta_fact in mod_5.py",
+            tool_calls=[ToolCallRequest(id="c5", name="read_file", input={"path": "mod_5.py"})],
+        ),
+        ScriptedTurn(
+            text="Found epsilon_fact in mod_6.py",
+            tool_calls=[ToolCallRequest(id="c6", name="read_file", input={"path": "mod_6.py"})],
+        ),
+        ScriptedTurn(text="All checked."),
+    ]
+    llm = MockLLMClient(script)
+    harness = AgentHarness(llm=llm, tools=reg, hooks=hooks, context_strategy=strategy)
+    summary = harness.run("Audit mod_1 through mod_6.")
+
+    assert summary.status == "completed"
+    assert summary.pair_broken_count == 0
+    assert summary.prefix_stable_rate == 1.0
+    assert strategy.stats.compaction_count >= 3
+
+    final_prompt = "\n".join(str(m.get("content", "")) for m in llm.recorded_requests[-1].messages)
+    # Earlier compacted summaries from compaction #1 and #2 must still be present alongside later ones.
+    assert "mod_1.py" in final_prompt
+    assert "alpha_fact" in final_prompt
+    assert "mod_2.py" in final_prompt
+    assert "beta_fact" in final_prompt
+    assert "mod_4.py" in final_prompt
+    assert "Permission denied" in final_prompt
+
+
 def test_v02_36_turn_three_way_benchmark_invariants() -> None:
     results = {r.strategy: r for r in run_benchmark(runs_per_strategy=3)}
     full = results["full-history"]
@@ -103,6 +165,9 @@ def test_v02_36_turn_three_way_benchmark_invariants() -> None:
     assert naive.turns == 36
     assert stable.turns == 36
 
+    # Must (G2-B1): verify both artifact externalization and summary compaction exercised
+    assert stable.externalized_artifacts == 4
+    assert stable.compaction_events > 0
     # Must: pair_broken_count == 0
     assert stable.broken_pairs == 0
     # Must: task_success_rate >= full-history baseline (naive loses early constraint!)
@@ -117,6 +182,29 @@ def test_v02_36_turn_three_way_benchmark_invariants() -> None:
     assert stable.median_cache_hit_rate is not None and naive.median_cache_hit_rate is not None
     assert stable.median_cache_hit_rate > naive.median_cache_hit_rate
     # Must: estimated_input_cost lower than both full-history and naive-truncate
+    assert stable.median_cost_usd < full.median_cost_usd
+    assert stable.median_cost_usd < naive.median_cost_usd
+
+
+def test_v02_pure_summary_compaction_36_turn_benchmark() -> None:
+    """G2-B1 dedicated benchmark: 0 externalized artifacts, pure summary compaction."""
+    results = {r.strategy: r for r in run_summary_benchmark(runs_per_strategy=3)}
+    full = results["full-history"]
+    naive = results["naive-truncate"]
+    stable = results["cache-stable"]
+
+    assert full.turns == 36
+    assert naive.turns == 36
+    assert stable.turns == 36
+
+    assert stable.externalized_artifacts == 0
+    assert stable.compaction_median >= 2
+    assert stable.broken_pairs == 0
+    assert stable.success_rate == 1.0
+    assert stable.denial_preserved_rate == 1.0
+    assert naive.success_rate < stable.success_rate
+    assert stable.median_prefix_stable_rate == 1.0
+    assert stable.median_in_tok < full.median_in_tok * 0.5
     assert stable.median_cost_usd < full.median_cost_usd
     assert stable.median_cost_usd < naive.median_cost_usd
 
