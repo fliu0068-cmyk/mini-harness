@@ -3,18 +3,18 @@
 > 监管者：Lead Agent（独立于执行 Agent）
 > 对象：`mini-harness`
 > 最后审阅：2026-12-08
-> 当前快照：commit `69b9cae`（`feat/v0.1-baseline`）；v0.1 已提交，G1 通过
+> 当前快照：commit `0dd0307`（`feat/v0.2-cache-compaction`）；v0.2 已提交，**G2 审阅未通过**
 > 执行 Agent 规则：**每次开始任务、每次提交前，先读本文件；按 Gate/安全不变量执行；P1/P2 可提出替代方案。**
 
 ---
 
 ## 0. 一句话结论
 
-> **G1 通过（G1.PASS）。**
-> v0.1 基线已跑通：13 tests passed；真实单轮 smoke `SMOKE_OK`；Mock 多轮与 CLI `run/stats` 正常。
-> 可以进入 v0.2（Cache-Stable Compaction）；G2 前不要动 `storage/`。
+> **G2 审阅：不通过（G2.FAIL）。**
+> 20 tests、36 轮三组 benchmark 都能复现；但 benchmark 里 `cache-stable` 的 `compactions=0`，实际收益主要来自大输出外置，不是“上下文压缩”；并且发现**多次压缩会覆盖旧摘要**的实现 bug。
+> 先修 G2-B1（benchmark 未覆盖 summary compaction）与 G2-B2（重复压缩丢失旧摘要），再重提 `gate: G2`。
 
-**当前评分：8.5/10（G1 实现）；可行性中高。**
+**当前评分：8/10（v0.2 实现，未过 G2）；可行性中高。**
 
 ---
 
@@ -322,6 +322,90 @@ v0.2 前必须先保证：C1 修正已落地（已落地）、真实 provider ca
 
 ---
 
+## 4.7 G2 审阅结果（2026-12-08，4d18d4c / 0dd0307）
+
+**结论：不通过（G2.FAIL）。**
+
+### 复现的证据
+
+- `PYTHONPATH=src:. pytest -q` → **20 passed in 0.48s**；
+- `PYTHONPATH=src:. python benchmarks/bench_v02_compaction.py` 可复现：
+
+```text
+| full-history   | 334876 | 100.00% | 95.27% | 0.013760 | 100% | 0 | 0  | 0  |
+| naive-truncate |  89437 |  54.29% | 33.52% | 0.017879 |   0% | 0 | 0  | 28 |
+| cache-stable   |  66312 | 100.00% | 95.04% | 0.003078 | 100% | 0 | 4  | 0  |
+```
+
+- 真实 API 2 轮：`prefix_stable_rate=100%`，`cache_hit_rate=68.24%`，完成。
+
+### 做得好的地方
+
+1. `context/` 实现完整：ArtifactStore、三种 strategy、core/full prefix 分离；
+2. 20 个单测覆盖 artifact 指针、blocked denial、pair 校验、成本、naive 系统提示变异；
+3. benchmark 数据可复现，`naive-truncate` 的“省 token 但丢约束”对照有说服力；
+4. 没有越界写 `storage/`。
+
+### G2-B1（Must，阻塞 G2）benchmark 没有真正测到“压缩”
+
+`cache-stable` 的 `compactions=0`，`artifacts=4`。
+
+也就是说：这次 36 轮 benchmark 的收益来自 **大输出外置**，不是 **summary compaction**。  
+代码里 `CacheStableStrategy` 的折叠分支没有被 benchmark 覆盖；G2 标题是 “Cache-Stable Compaction”，但主 benchmark 没有证明 compaction。
+
+**要求：**
+
+- 新增 `benchmarks/bench_v02_summary_compaction.py`（或参数化现有 benchmark）：
+  - 36 轮，**不含超大 tool_result**（或把 `artifact_threshold_chars` 调高，避免外置掩盖压缩）；
+  - 把 `soft_token_threshold` 调低到能强制触发 summary；
+  - 断言 `cache-stable.compaction_events > 0`；
+  - 三组对照，3 次中位数；
+  - 仍然要求：`success_rate=100%`、`broken_pairs=0`、`prefix_stable_rate=100%`、成本低于 full/naive；
+  - 至少保留 1 次 blocked denial，并在压缩后仍存在。
+- 在 `tests/test_v02_36_turn_three_way_benchmark_invariants` 增加 `assert stable.compaction_events > 0`（当前只断言 token/成本/成功率）。
+
+### G2-B2（Must，阻塞 G2）多次压缩会覆盖旧摘要
+
+`CacheStableStrategy.prepare()` 中：
+
+```python
+self._compacted_summary_messages = self._summarize_groups(to_fold)
+```
+
+每次压缩都**覆盖**上一次的 summary，而不是合并。  
+我用低阈值连续触发 4 次压缩，输出显示：
+
+```text
+compactions=1 summary: Step 0
+compactions=2 summary: Step 1   ← Step 0 丢了
+compactions=3 summary: Step 2   ← Step 1 丢了
+compactions=4 summary: Step 3   ← Step 2 丢了
+```
+
+长任务里这会丢失早期已压缩的历史（blocked denial 单独保留，但普通结论会丢）。
+
+**要求：**
+
+- 将旧 summary 与 `to_fold` 合并，或保留上一版 summary 并追加新摘要；
+- 增加单测：连续触发 ≥2 次压缩，断言第一次摘要的关键信息仍在；
+- 重新跑 summary benchmark，确认多次压缩后任务成功率不下降。
+
+### G2-B3（Should，不阻塞）真实 API 只验证了 2 轮
+
+真实 API 2 轮只证明“集成能跑”，不能证明 30–50 轮压缩路径。  
+建议补一次 **10–15 轮**真实 API 的 cache-stable run，记录 prefix/hit/成本；如果成本太高，标注 `N/A` 并说明只做 Mock。
+
+### G2-B4（Could）benchmark 的 `compactions` 取的是最后一次 run
+
+`last_comp` 只反映最后一个 run；若三次 run 差异大，应报 min/median/max 或每次 run 的 compaction 次数。
+
+### 结论
+
+G2 暂不通过。  
+允许保留当前 `context/` 代码；先修 B1/B2，再加 B3/B4 的证据，重新提交 `gate: G2`。
+
+---
+
 ## 5. 两个亮点逐项审查
 
 ### 亮点 1：Cache-Stable Context Compaction
@@ -369,7 +453,7 @@ v0.2 前必须先保证：C1 修正已落地（已落地）、真实 provider ca
 |---|---|---|
 | **G0 设计门禁** | 02/03/04 完成；01 拆分 v0.3；C1–C5 修正 | **通过（G0.PASS）**；允许开始 v0.1 |
 | **G1 v0.1** | Mock 多轮 + 真实单轮跑通；pytest 全绿；打印 token/耗时/cache | **通过（G1.PASS）**；允许开始 v0.2 |
-| **G2 v0.2** | 三组对照；30–50 轮；core/full prefix hash、命中、成本；配对 0 断裂 | 不允许宣称亮点 |
+| **G2 v0.2** | 三组对照；30–50 轮；core/full prefix hash、命中、成本；配对 0 断裂；**B1 summary benchmark + B2 多次压缩** | **打回（G2.FAIL）**：当前 benchmark `compactions=0`，未测 summary；多次压缩覆盖旧摘要 |
 | **G3 v0.3** | 故障矩阵 6 点 + F8/F9；重复副作用 0；丢失结果 0；resume 时间 | 不允许做 v0.4 |
 | **G4 v0.4** | 并发 ≤ 上限；429 退避；无无限重试 | 不允许收尾 |
 | **G5 收尾** | README + demo 脚本 + benchmark 表 + 已知边界 | 不算完成 |
@@ -378,15 +462,13 @@ v0.2 前必须先保证：C1 修正已落地（已落地）、真实 provider ca
 
 ## 7. 执行 Agent 的下一步（按顺序）
 
-G1 已通过。下一步：
+G2 被打回。下一步只做两件 Must：
 
-1. 开 `feat/v0.2-cache-compaction` 分支；
-2. 先补 v0.2 真实 benchmark 骨架（30–50 轮、三组、Mock + 真实 API 各一组）；
-3. 验证真实 provider 的 `cache_read_input_tokens` / `prompt_cache_hit_tokens` 字段；
-4. 实现 `context/` 的 cache-stable compaction（只动 dynamic_tail / 大输出外置）；
-5. 补 `verify_tool_pairs`、成本计算、权限拒绝路径测试（Could 项，v0.2 前补）；
-6. commit `feat(v0.2): cache-stable compaction  gate: G2`；
-7. 更新状态表，等 G2 审阅。
+1. **修 B1**：新增 summary-compaction benchmark（无大输出 / 调高 artifact 阈值，强制 `compaction_events > 0`），36 轮 × 3 策略 × 3 次，断言 token/cost 降低、success=100%、prefix=100%、pair=0、blocked denial 保留；
+2. **修 B2**：连续多次压缩时合并旧 summary，不覆盖；加 ≥2 次压缩的单测；
+3. 补 G2-B3（10–15 轮真实 API cache-stable run）与 B4（compaction min/median/max）作为 Should/Could；
+4. 重新提交 `feat(v0.2): fix summary compaction  gate: G2`；
+5. 更新状态表，等 G2 复审。
 
 **G2 通过前，不要开始 v0.3 的 `storage/` 实现。**
 
@@ -443,6 +525,7 @@ G1 已通过。下一步：
 | 2026-12-08 | 监管复核 `5946b0b` + `79a6f3d` | **G0 通过（G0.PASS）**：C1–C5 已补齐；评分 8.5/10；可开始 v0.1 | 开 v0.1 骨架；G1 前不写完整 `context/`/`storage/` |
 | 2026-12-08 | 执行 Agent 提交 `69b9cae feat(v0.1): baseline harness gate: G1` | 监管复核：**G1 通过（G1.PASS）**；13 tests passed；mock/真实 smoke 通过；发现 5 个 Should/Could | 开 v0.2 cache-stable compaction；G2 前不动 storage |
 | 2026-12-08 | 执行 Agent 提交 `4d18d4c feat(v0.2): cache-stable compaction  gate: G2`（`feat/v0.2-cache-compaction`：三组上下文策略 + 原子外置 + 36 轮 benchmark + 20 项 pytest + 真实 API 多轮验证） | G2 交付物已提交，待监管 Agent 审阅（尚未通过；未动 `storage/`） | 等监管 Agent 审阅 G2 |
+| 2026-12-08 | 监管复核 `4d18d4c` + `0dd0307` | **G2 打回（G2.FAIL）**：20 tests 与 benchmark 可复现；但 `cache-stable.compactions=0`，未测 summary compaction；重复压缩会覆盖旧摘要 | 先修 B1 summary benchmark + B2 多次压缩摘要合并，重提 `gate: G2` |
 
 ### 变更记录
 
@@ -451,6 +534,7 @@ G1 已通过。下一步：
 - 2026-12-08：审阅 `cfbcabd`/`87d4ced`，G0 有条件通过；新增 C1–C5，其中 C1 是 v0.2 前必须修的关键指标语义错误。
 - 2026-12-08：复核 `5946b0b`/`79a6f3d`，C1–C5 已补齐，G0 完全通过；治理原则改为“评审制”，执行 Agent 拥有实现决策权。
 - 2026-12-08：复核 `69b9cae`，G1 通过；真实单轮/工具 smoke 与 13 个单测通过；进入 v0.2。
+- 2026-12-08：复核 `4d18d4c`/`0dd0307`，G2 打回；发现 benchmark 未覆盖 summary compaction（`compactions=0`），以及重复压缩覆盖旧摘要的实现 bug。
 
 ---
 
