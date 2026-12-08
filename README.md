@@ -9,7 +9,7 @@
 - 语言/依赖：Python 3.11+（实测 3.12.16），仅 `anthropic` + `python-dotenv`，测试用 `pytest`
 - 形态：CLI（`run / resume / resolve / stats`），无 GUI / 无 Web / 无外部中间件
 - 评测：确定性 Mock LLM（0 API 费用、毫秒级）+ 小样本真实 API smoke
-- 当前版本：**v0.5**（G0 → G4 已通过独立监管评审；v0.5 交付物已提交，**G5 待独立 supervisor 审阅**）
+- 当前版本：**v0.5**（G0 → G5 已通过独立监管评审；G5 最终确认见 `docs/13-g5-final-review.md`）
 
 ---
 

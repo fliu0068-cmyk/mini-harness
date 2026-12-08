@@ -3,19 +3,18 @@
 > 监管者：Lead Agent（独立于执行 Agent）
 > 对象：`mini-harness`
 > 最后审阅：2026-12-08
-> 当前快照：分支 `feat/v0.5-benchmark-demo`（v0.5 收尾提交）；G4 独立终审 **PASS**，G5 待独立审阅
+> 当前快照：commit `5336475`（`feat/v0.5-benchmark-demo`）；G5 最终确认 **PASS**
 > 执行 Agent 规则：**每次开始任务、每次提交前，先读本文件；按 Gate/安全不变量执行；P1/P2 可提出替代方案。**
 
 ---
 
 ## 0. 一句话结论
 
-> **G4 终审：通过（G4.PASS）。**
-> 59 tests；F1–F9 11/11；并发上限/进程组取消/429 退避均被独立探针硬证明；G2/G3 无回归。
-> **v0.5 收尾已提交**：README / 一键 demo / benchmark 汇总 / G4 Should 硬化（S1/S2/S3/S4/S5/S6/S7/C1）。
-> v0.5 尚待**独立 G5 supervisor 审阅**；执行 Agent 不自行宣布 G5 通过。
+> **G5 最终确认：通过（G5.PASS）。**
+> 66 tests；demo 4/4；M1–M4 全部闭环；G0–G5 全部通过独立评审。
+> 项目 v0.5 收尾完成，可对外展示；S6 口径为“部分补齐/书面接受”，不是“全部修复”。
 
-**当前评分：9/10（v0.4 实现，G4 通过）；可行性高。**
+**当前评分：9/10（v0.5 收尾，G5 通过）；可行性高。**
 
 ---
 
@@ -492,22 +491,18 @@ v0.3 前先把 summary 长度 cap 加到风险/实现清单，不阻塞开工。
 | **G2 v0.2** | 三组对照；30–50 轮；core/full prefix hash、命中、成本；配对 0 断裂；B1 summary benchmark + B2 多次压缩 | **通过（G2.PASS）**：22 tests；纯摘要 5/5/5 次压缩；B1/B2 已修 |
 | **G3 v0.3** | 故障矩阵 6 点 + F8/F9；重复副作用 0；丢失结果 0；resume 时间；R1 文本/工具轮边界 | **通过（G3.PASS）**：42 tests；F1–F9 11/11；R1 闭环 |
 | **G4 v0.4** | 并发 ≤ 上限；429/529 退避；无无限重试 | **通过（G4.PASS）**：59 tests；F1–F9 11/11；独立探针 119/119 |
-| **G5 收尾** | README + demo 脚本 + benchmark 表 + 已知边界 | 不算完成 |
+| **G5 收尾** | README + demo 脚本 + benchmark 表 + 已知边界 | **通过（G5.PASS）**：66 tests；demo 4/4；M1–M4 闭环 |
 
 ---
 
-## 7. 执行 Agent 的下一步（按顺序）
+## 7. 项目状态（v0.5 收尾）
 
-G4 已通过。下一步进入 v0.5（README / demo / 报表 / 已知边界）：
+G0–G5 全部通过。项目当前状态：
 
-1. 开 `feat/v0.5-benchmark-demo` 分支；
-2. 写 README：项目定位、架构、安装、run/resume/resolve/stats、示例；
-3. 写一键 demo 脚本：展示 cache 压缩、崩溃恢复、后台并发/退避至少各一条；
-4. 汇总 benchmark 报表：v0.2 / v0.3 / v0.4 数据 + 方法 + 已知边界；
-5. 处理或书面接受 G4 Should（S1 S2 S3 S6 S7）；
-6. 独立 G5 supervisor 审阅；通过后项目收尾。
-
-**G5 通过前，不新增计划外功能。**
+1. 主线亮点：cache-stable compaction、crash-consistent resume、bounded concurrency/backoff；
+2. 证据：66 tests、demo 4/4、v0.2/v0.3/v0.4 benchmark 归档；
+3. 对外展示：可用 README + `scripts/demo.py` + `docs/10-benchmark-report.md` + `docs/13-g5-final-review.md`；
+4. 不再新增计划外功能；后续只做维护/真实环境验证/面试材料。
 
 ---
 
@@ -571,7 +566,8 @@ G4 已通过。下一步进入 v0.5（README / demo / 报表 / 已知边界）�
 | 2026-12-08 | 第三轮独立终审 `docs/07-g3-final-review.md`（HEAD `0d25448`） | **G3 通过（G3.PASS）**：R1 闭环；42 tests；F1–F9 11/11；M1–M4 仍闭环；无新 Must | 进入 v0.4 Concurrency+Backoff；单独过 G4 |
 | 2026-12-08 | 执行 Agent 提交 v0.4（分支 `feat/v0.4-concurrency-backoff`，`feat(v0.4): concurrency and backoff  gate: G4`）：`BackgroundTaskManager` 并发上限/进程组取消/背压 + 429/529 抖动指数退避 + `bash_background`/`bash_collect`/`bash_cancel` 工具契约 + Benchmark C + `docs/08-v0.4-concurrency.md`；**59 tests**；F1–F9 11/11；G2 两项 benchmark 数值未退化 | G4 交付物已提交，待独立 G4 supervisor 审阅（**尚未宣布通过**；未做 v0.5 收尾） | 等独立 G4 supervisor 审阅 |
 | 2026-12-08 | 独立 G4 终审 `docs/09-g4-supervisor-review.md`（HEAD `56137d9`） | **G4 通过（G4.PASS）**：并发/取消/退避均硬证明；59 tests；F1–F9 11/11；无新 Must（S1–S8/C1–C5 为 Should） | 进入 v0.5（README/demo/报表/清洗 Should），过 G5 后收尾 |
-| 2026-12-08 | 执行 Agent 提交 v0.5（分支 `feat/v0.5-benchmark-demo`：`README.md`、`scripts/demo.py`、`docs/10-benchmark-report.md`、G4 Should 硬化 S1/S3/S4/S5/S6/S7/C1 + S2/S8 文案统一；**66 tests**；demo 4/4 PASS；v0.2/v0.3/v0.4 benchmark 未退化） | v0.5 交付物已提交，**待独立 G5 supervisor 审阅**（执行 Agent 未自宣 G5 通过；未新增计划外功能） | 等独立 G5 supervisor 审阅；通过后项目收尾 |
+| 2026-12-08 | 执行 Agent 提交 v0.5（分支 `feat/v0.5-benchmark-demo`：`README.md`、`scripts/demo.py`、`docs/10-benchmark-report.md`、G4 Should 硬化 S1/S3/S4/S5、S6 部分补齐、S7/C1 + S2/S8 文案统一；**66 tests**；demo 4/4 PASS；v0.2/v0.3/v0.4 benchmark 未退化） | v0.5 交付物已提交，待独立 G5 supervisor 审阅 | 等独立 G5 supervisor 审阅；通过后项目收尾 |
+| 2026-12-08 | 独立 G5 终审 `docs/11`/`docs/12`/`docs/13`（HEAD `5336475` + 文档修订） | **G5 通过（G5.PASS）**：66 tests；demo 4/4；M1–M4 闭环；S6 口径为部分补齐/书面接受 | 项目 v0.5 收尾；可对外展示 |
 
 ### 变更记录
 
@@ -587,6 +583,7 @@ G4 已通过。下一步进入 v0.5（README / demo / 报表 / 已知边界）�
 - 2026-12-08：第三轮独立终审 PASS；G3 通过，进入 v0.4。
 - 2026-12-08：提交 v0.4 Concurrency+Backoff+Backpressure：59 tests；Benchmark C 实测后台并发峰值 4/20（上限 4）、取消残留进程组 0、429/529 有界退避（max_retries+1 次调用后干净失败）、背压队列深度 <= 上限；F1–F9 11/11 与 G2 两项 benchmark 数值未退化；未越界 v0.5；待独立 G4 supervisor 审阅。
 - 2026-12-08：独立 G4 终审 PASS；并发上限/取消无残留/429 退避上界均硬证明；进入 v0.5。
+- 2026-12-08：v0.5 收尾完成；独立 G5 三轮审阅后 PASS；66 tests、demo 4/4、M1–M4 闭环；S6 为部分补齐/书面接受；项目 v0.5 收尾。
 
 ---
 
@@ -660,7 +657,7 @@ G4 已通过。下一步进入 v0.5（README / demo / 报表 / 已知边界）�
      - **C2/C4（书面接受，写入 README §9 第 7/10 项）**：墙钟仅 N/A 参考、`ToolSpec.timeout_s` 未被执行层使用。
      - **C5（书面接受，写入 README §9 第 11 项）**：后台工具 schema description 非执行正确性问题；未注入 manager 时旧 schema 不变。
   5. **回归证据**：仓库外旧树对照（`git archive 20da0cb` + 本轮 `tests/test_v05_hardening.py`）→ **6 failed / 1 passed**，S1/S3/S4/S5/C1 的回归测试在旧代码上确实失败，当前树全绿；`PYTHONPATH=src:. pytest -q` → **66 passed**（G4 时 59，新增 7 条 v0.5 hardening 回归）；`scripts/demo.py` → 4/4 PASS；`bench_v02_compaction`（48,192 tok / prefix 100% / hit 92.14% / cost 0.002696 / success 100% / broken 0）、`bench_v02_summary_compaction`（100,918 tok / prefix 100% / hit 79.52% / cost 0.008401 / compactions 5/5/5）、`bench_v03_fault_matrix`（11/11、unsafe replay 0、avg_resume_ms≈1.61、integrity ok）、`bench_v04_concurrency_backoff`（Overall PASS，peak 4==cap、residue 0、calls=6/retries=5）均与归档一致。
-  6. **未越界**：未改 G3 resume 状态机与 `storage/` 契约；v0.4 改动仅限 S1/S3/S4/S5/S6 必需的 lifecycle/通知/保留/取消语义与 benchmark 硬断言；未新增计划外功能；**不自行宣布 G5 PASS**，交独立 G5 supervisor 审阅。
+  6. **未越界**：未改 G3 resume 状态机与 `storage/` 契约；v0.4 改动仅限 S1/S3/S4/S5 必需与 S6 部分测试补齐的 lifecycle/通知/保留/取消语义与 benchmark 硬断言；未新增计划外功能；**不自行宣布 G5 PASS**，交独立 G5 supervisor 审阅。
 
 ---
 
