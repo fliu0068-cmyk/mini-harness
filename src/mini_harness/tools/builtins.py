@@ -1,0 +1,248 @@
+"""Built-in workspace tools bound to an explicit workdir (no global state)."""
+
+from __future__ import annotations
+
+import glob as py_glob
+import os
+import re
+import signal
+import subprocess
+import time
+from pathlib import Path
+
+from mini_harness.tools.base import ToolRegistry, ToolSpec
+
+
+def _resolve_in_workspace(workdir: Path, rel_path: str) -> Path:
+    root = workdir.resolve()
+    target = (root / rel_path).resolve()
+    if not target.is_relative_to(root):
+        raise PermissionError(f"Path escapes workspace: {rel_path}")
+    return target
+
+
+def _stop_process_group(process: subprocess.Popen[str]) -> None:
+    if os.name == "nt":
+        for stop in (process.terminate, process.kill):
+            if process.poll() is not None:
+                return
+            try:
+                stop()
+            except OSError:
+                return
+        return
+    for sig in (signal.SIGTERM, getattr(signal, "SIGKILL", signal.SIGTERM)):
+        try:
+            os.killpg(process.pid, sig)
+        except (ProcessLookupError, OSError):
+            return
+        time.sleep(0.05)
+
+
+def register_builtin_tools(registry: ToolRegistry, workdir: Path) -> None:
+    root = workdir.resolve()
+
+    def read_file(path: str, limit: int | None = None) -> str:
+        target = _resolve_in_workspace(root, path)
+        lines = target.read_text(encoding="utf-8").splitlines()
+        if limit is not None and limit < len(lines):
+            lines = lines[:limit] + [f"... ({len(lines) - limit} more lines)"]
+        return "\n".join(lines)
+
+    def glob_tool(pattern: str) -> str:
+        matches = sorted(
+            {
+                match
+                for match in py_glob.glob(pattern, root_dir=root, recursive=True)
+                if (root / match).resolve().is_relative_to(root)
+            }
+        )
+        shown = matches[:200]
+        if len(matches) > 200:
+            shown.append("... (more matches omitted)")
+        return "\n".join(shown) if shown else "(no matches)"
+
+    def grep_tool(pattern: str, path: str = ".") -> str:
+        base = _resolve_in_workspace(root, path)
+        regex = re.compile(pattern)
+        files = [base] if base.is_file() else sorted(p for p in base.rglob("*") if p.is_file())
+        hits: list[str] = []
+        for file_path in files:
+            try:
+                text = file_path.read_text(encoding="utf-8")
+            except (UnicodeDecodeError, OSError):
+                continue
+            rel = file_path.relative_to(root)
+            for idx, line in enumerate(text.splitlines(), start=1):
+                if regex.search(line):
+                    hits.append(f"{rel}:{idx}: {line}")
+                    if len(hits) >= 200:
+                        hits.append("... (match limit reached)")
+                        return "\n".join(hits)
+        return "\n".join(hits) if hits else "(no matches)"
+
+    def write_file(path: str, content: str) -> str:
+        target = _resolve_in_workspace(root, path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+        try:
+            tmp_path.write_text(content, encoding="utf-8")
+            os.replace(tmp_path, target)
+        finally:
+            tmp_path.unlink(missing_ok=True)
+        return f"Wrote {len(content)} chars to {path}"
+
+    def edit_file(path: str, old_text: str, new_text: str) -> str:
+        target = _resolve_in_workspace(root, path)
+        text = target.read_text(encoding="utf-8")
+        if old_text not in text:
+            raise ValueError(f"old_text not found in {path}")
+        updated = text.replace(old_text, new_text, 1)
+        tmp_path = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+        try:
+            tmp_path.write_text(updated, encoding="utf-8")
+            os.replace(tmp_path, target)
+        finally:
+            tmp_path.unlink(missing_ok=True)
+        return f"Edited {path}"
+
+    def bash_tool(command: str) -> str:
+        popen_kwargs = {} if os.name == "nt" else {"start_new_session": True}
+        process = subprocess.Popen(
+            command,
+            shell=True,
+            cwd=root,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            errors="replace",
+            **popen_kwargs,
+        )
+        try:
+            stdout, stderr = process.communicate(timeout=60)
+            output = (stdout + stderr).strip()
+            if process.returncode != 0:
+                return f"Error: exit status {process.returncode}\n{output}"
+            return output[:50_000] if output else "(no output)"
+        except subprocess.TimeoutExpired:
+            _stop_process_group(process)
+            return "Error: Timeout (60s)"
+        finally:
+            if process.poll() is None:
+                _stop_process_group(process)
+
+    registry.register(
+        ToolSpec(
+            name="read_file",
+            description="Read UTF-8 text file contents within workspace.",
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "limit": {"type": "integer"},
+                },
+                "required": ["path"],
+            },
+            side_effect="idempotent",
+            supports_idempotency_key=False,
+            compensatable=False,
+            timeout_s=10.0,
+            max_retries=1,
+        ),
+        read_file,
+    )
+    registry.register(
+        ToolSpec(
+            name="glob",
+            description="Find workspace files matching a glob pattern.",
+            input_schema={
+                "type": "object",
+                "properties": {"pattern": {"type": "string"}},
+                "required": ["pattern"],
+            },
+            side_effect="idempotent",
+            supports_idempotency_key=False,
+            compensatable=False,
+            timeout_s=10.0,
+            max_retries=1,
+        ),
+        glob_tool,
+    )
+    registry.register(
+        ToolSpec(
+            name="grep",
+            description="Search regex pattern in workspace files.",
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "pattern": {"type": "string"},
+                    "path": {"type": "string"},
+                },
+                "required": ["pattern"],
+            },
+            side_effect="idempotent",
+            supports_idempotency_key=False,
+            compensatable=False,
+            timeout_s=15.0,
+            max_retries=1,
+        ),
+        grep_tool,
+    )
+    registry.register(
+        ToolSpec(
+            name="write_file",
+            description="Atomically write UTF-8 content to a file inside workspace.",
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "content": {"type": "string"},
+                },
+                "required": ["path", "content"],
+            },
+            side_effect="keyed-idempotent",
+            supports_idempotency_key=True,
+            compensatable=True,
+            timeout_s=15.0,
+            max_retries=1,
+        ),
+        write_file,
+    )
+    registry.register(
+        ToolSpec(
+            name="edit_file",
+            description="Replace the first exact occurrence of old_text with new_text.",
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "old_text": {"type": "string"},
+                    "new_text": {"type": "string"},
+                },
+                "required": ["path", "old_text", "new_text"],
+            },
+            side_effect="keyed-idempotent",
+            supports_idempotency_key=True,
+            compensatable=True,
+            timeout_s=15.0,
+            max_retries=1,
+        ),
+        edit_file,
+    )
+    registry.register(
+        ToolSpec(
+            name="bash",
+            description="Run a shell command inside workspace (unsafe side effect).",
+            input_schema={
+                "type": "object",
+                "properties": {"command": {"type": "string"}},
+                "required": ["command"],
+            },
+            side_effect="unsafe",
+            supports_idempotency_key=False,
+            compensatable=False,
+            timeout_s=60.0,
+            max_retries=0,
+        ),
+        bash_tool,
+    )
