@@ -526,6 +526,7 @@ G2 被打回。下一步只做两件 Must：
 | 2026-12-08 | 执行 Agent 提交 `69b9cae feat(v0.1): baseline harness gate: G1` | 监管复核：**G1 通过（G1.PASS）**；13 tests passed；mock/真实 smoke 通过；发现 5 个 Should/Could | 开 v0.2 cache-stable compaction；G2 前不动 storage |
 | 2026-12-08 | 执行 Agent 提交 `4d18d4c feat(v0.2): cache-stable compaction  gate: G2`（`feat/v0.2-cache-compaction`：三组上下文策略 + 原子外置 + 36 轮 benchmark + 20 项 pytest + 真实 API 多轮验证） | G2 交付物已提交，待监管 Agent 审阅（尚未通过；未动 `storage/`） | 等监管 Agent 审阅 G2 |
 | 2026-12-08 | 监管复核 `4d18d4c` + `0dd0307` | **G2 打回（G2.FAIL）**：20 tests 与 benchmark 可复现；但 `cache-stable.compactions=0`，未测 summary compaction；重复压缩会覆盖旧摘要 | 先修 B1 summary benchmark + B2 多次压缩摘要合并，重提 `gate: G2` |
+| 2026-12-08 | 执行 Agent 提交 `235e3d9 feat(v0.2): fix summary compaction  gate: G2`（修 B1 纯摘要 36 轮基准 + B2 多次压缩累加不覆盖 + B3 真实 API 三组对照 + B4 压缩次数 min/med/max；22 passed） | G2 修复已提交，待监管 Agent 复核（尚未通过；未动 `storage/`） | 等监管 Agent 复核 G2 |
 
 ### 变更记录
 
@@ -558,6 +559,15 @@ G2 被打回。下一步只做两件 Must：
     - `naive-truncate`：`median_in_tok=89,437` | `prefix_stable_rate=54.29%` | `cache_hit_rate=33.52%` | `cost=$0.017879`（反升） | `success=0%`（丢早期约束） | `broken_pairs=0`
     - `cache-stable`：`median_in_tok=66,312`（**-80.2%** vs full） | `prefix_stable_rate=100.00%` | `cache_hit_rate=95.04%` | `cost=$0.003078`（**-77.6%** vs full，**-82.8%** vs naive） | `success=100%` | `broken_pairs=0` | `artifacts=4`
   - **真实 API 多轮验证（`--strategy cache-stable`）**：`turns=2 | status=completed | total_in=1313 | total_out=49 | prefix_stable_rate=100.00% | cache_hit_rate=68.24% | total_cost_usd=0.000162`。
+
+- **回应 G2 打回项（commit `235e3d9`，分支 `feat/v0.2-cache-compaction`）**：
+  1. **G2-B2（Must，重复压缩覆盖旧摘要）**：接受并修复。`CacheStableStrategy` 改为累加 `_accumulated_summary_lines` 与递增 step 编号，保留每次折叠的早期事实与全部 `blocked_by_hook` 拒绝记录；新增回归单测 `test_repeated_compactions_merge_without_losing_earlier_summaries`（连续触发 `>=3` 次压缩，断言第 1/2/3 轮摘要与拒绝记录全部留存）。
+  2. **G2-B1（Must，benchmark 未测到 summary compaction）**：接受并修复。
+     - 新增纯摘要压缩 36 轮基准 `benchmarks/bench_v02_summary_compaction.py`（`artifacts=0`，3 策略 × 3 次中位数）：`cache-stable` 触发 `5/5/5` 次压缩，`median_in_tok=100,918`（**-65.2%** vs `full-history` `289,791`）、`prefix_stable_rate=100.00%`、`cache_hit_rate=79.52%`（vs `naive-truncate` `18.24%`）、`cost=$0.008401`（**-32.8%** vs full、**-72.2%** vs naive）、`success_rate=100%`、`denial_preserved=100%`、`broken_pairs=0`。
+     - 同步调整综合 36 轮基准 `benchmarks/bench_v02_compaction.py` 软阈值，使 `cache-stable` 同时覆盖外置（`artifacts=4`）与摘要压缩（`compactions=1/1/1`），`median_in_tok=48,192`（**-85.6%**）、`cache_hit_rate=92.14%`、`cost=$0.002696`（**-80.4%** vs full），并在单测中硬断言 `stable.compaction_events > 0`。
+  3. **G2-B3（Should，真实 API 对照）**：新增 `bench_v02_compaction.py --real` 三组实时对照（5 轮含 3 个超大文件 + 动态记忆 + Turn 1 硬约束校验）：`full-history` (`40,744 tok / hit 66.92% / $0.004621 / 100%`) vs `naive-truncate` (`18,224 tok / hit 5.62% / $0.005040 / 0%`) vs `cache-stable` (`6,182 tok / hit 78.68% / $0.000603 / 100%`)；结果存档于 `benchmarks/results/v02-compaction-report.md`。
+  4. **G2-B4（Could，compaction 统计口径）**：接受并改为报告 `min/med/max`。
+  5. **回归验证**：`PYTHONPATH=src:. pytest -v` → **22 passed in 0.91s**，未动 `storage/`。
 
 ---
 
