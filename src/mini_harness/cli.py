@@ -1,4 +1,4 @@
-"""CLI entrypoint freezing run / resume / resolve / stats contracts (docs/04 §5)."""
+"""CLI entrypoint implementing run / resume / resolve / stats contracts (docs/04 §5)."""
 
 from __future__ import annotations
 
@@ -6,14 +6,16 @@ import argparse
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
 from dotenv import load_dotenv
 
 from mini_harness.context import build_context_strategy
 from mini_harness.hooks import HookManager, make_workspace_permission_hook
 from mini_harness.loop import AgentHarness, AnthropicLLMClient, MockLLMClient, ScriptedTurn
+from mini_harness.storage import InvalidStateTransitionError, SQLiteStore
 from mini_harness.tools import ToolRegistry, register_builtin_tools
-from mini_harness.types import RunSummary, ToolCallRequest, TurnMetrics
+from mini_harness.types import ResumeInfo, RunSummary, ToolCallRequest, TurnMetrics
 
 
 def format_turn_line(m: TurnMetrics) -> str:
@@ -40,6 +42,32 @@ def format_summary_line(s: RunSummary) -> str:
     )
 
 
+def format_resume_line(info: ResumeInfo) -> str:
+    return (
+        f"session_id={info.session_id} | loaded_checkpoint_seq={info.loaded_checkpoint_seq} | "
+        f"replayed_events={info.replayed_events} | pending_tool_calls={info.pending_tool_calls} | "
+        f"unknown_unsafe_calls={len(info.unknown_unsafe_calls)} | resume_ms={info.resume_ms:.2f}"
+    )
+
+
+def format_stats_row(row: dict[str, Any], as_json: bool = False) -> str:
+    if as_json:
+        return json.dumps(row, ensure_ascii=False, indent=2)
+    hit_rate = f"{row['cache_hit_rate']:.2%}" if row["cache_hit_rate"] is not None else "N/A"
+    header = (
+        "| strategy | runs | median_in_tok | prefix_stable_rate | cache_hit_rate | "
+        "median_cost_usd | success_rate | broken_pairs | dup_side_effects | lost_results |"
+    )
+    sep = "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
+    line = (
+        f"| {row['strategy']} | {row['runs']} | {row['median_in_tok']} | "
+        f"{row['prefix_stable_rate']:.2%} | {hit_rate} | {row['median_cost_usd']:.6f} | "
+        f"{row['success_rate']:.2%} | {row['broken_pairs']} | "
+        f"{row['dup_side_effects']} | {row['lost_results']} |"
+    )
+    return "\n".join([header, sep, line])
+
+
 def format_stats_table(strategy: str, summary: RunSummary, as_json: bool = False) -> str:
     row = {
         "strategy": strategy,
@@ -53,21 +81,7 @@ def format_stats_table(strategy: str, summary: RunSummary, as_json: bool = False
         "dup_side_effects": 0,
         "lost_results": 0,
     }
-    if as_json:
-        return json.dumps(row, ensure_ascii=False, indent=2)
-    hit_rate = f"{summary.cache_hit_rate:.2%}" if summary.cache_hit_rate is not None else "N/A"
-    header = (
-        "| strategy | runs | median_in_tok | prefix_stable_rate | cache_hit_rate | "
-        "median_cost_usd | success_rate | broken_pairs | dup_side_effects | lost_results |"
-    )
-    sep = "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
-    line = (
-        f"| {row['strategy']} | {row['runs']} | {row['median_in_tok']} | "
-        f"{row['prefix_stable_rate']:.2%} | {hit_rate} | {row['median_cost_usd']:.6f} | "
-        f"{row['success_rate']:.2%} | {row['broken_pairs']} | "
-        f"{row['dup_side_effects']} | {row['lost_results']} |"
-    )
-    return "\n".join([header, sep, line])
+    return format_stats_row(row, as_json=as_json)
 
 
 def _default_mock_client() -> MockLLMClient:
@@ -93,18 +107,26 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_run = sub.add_parser("run", help="Run an agent task")
     p_run.add_argument("prompt", type=str)
-    p_run.add_argument("--strategy", default="full-history", choices=["full-history", "naive-truncate", "cache-stable"])
+    p_run.add_argument(
+        "--strategy",
+        default="full-history",
+        choices=["full-history", "naive-truncate", "cache-stable"],
+    )
     p_run.add_argument("--workdir", default=".")
     p_run.add_argument("--db", default=None)
+    p_run.add_argument("--session-id", default=None)
     p_run.add_argument("--mock", action="store_true", help="Use deterministic MockLLMClient")
     p_run.add_argument("--model", default=None)
     p_run.add_argument("--max-turns", type=int, default=20)
 
-    p_resume = sub.add_parser("resume", help="Resume a persisted session (implemented in v0.3)")
+    p_resume = sub.add_parser("resume", help="Resume a persisted SQLite session")
     p_resume.add_argument("session_id", type=str)
     p_resume.add_argument("--db", default="mini_harness.db")
+    p_resume.add_argument("--mock", action="store_true", help="Use deterministic MockLLMClient")
+    p_resume.add_argument("--model", default=None)
+    p_resume.add_argument("--max-turns", type=int, default=20)
 
-    p_resolve = sub.add_parser("resolve", help="Resolve an unknown/waiting_human tool call (implemented in v0.3)")
+    p_resolve = sub.add_parser("resolve", help="Resolve an unknown/waiting_human tool call")
     p_resolve.add_argument("session_id", type=str)
     p_resolve.add_argument("call_id", type=str)
     group = p_resolve.add_mutually_exclusive_group(required=True)
@@ -117,7 +139,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_stats.add_argument("session_id", nargs="?", default="mock-demo")
     p_stats.add_argument("--db", default=None)
     p_stats.add_argument("--json", dest="as_json", action="store_true")
-    p_stats.add_argument("--mock-demo", action="store_true", help="Run a deterministic mock session and print stats")
+    p_stats.add_argument(
+        "--mock-demo", action="store_true", help="Run a deterministic mock session and print stats"
+    )
 
     return parser
 
@@ -139,6 +163,7 @@ def main(argv: list[str] | None = None) -> int:
             strategy_name=args.strategy,
             artifacts_dir=workdir / ".artifacts",
         )
+        store = SQLiteStore(args.db) if args.db else None
         harness = AgentHarness(
             llm=llm,
             tools=registry,
@@ -146,28 +171,107 @@ def main(argv: list[str] | None = None) -> int:
             max_turns=args.max_turns,
             on_turn_metrics=lambda m: print(format_turn_line(m)),
             context_strategy=strategy,
+            store=store,
+            workdir=workdir,
+            model_name=args.model or ("mock" if args.mock else "anthropic"),
+            provider_name="mock" if args.mock else "anthropic",
         )
-        summary = harness.run(args.prompt)
+        summary = harness.run(args.prompt, session_id=args.session_id)
         print(format_summary_line(summary))
+        if summary.status == "waiting_human":
+            for wc in summary.waiting_calls:
+                print(
+                    f"waiting_human | call_id={wc['call_id']} | tool={wc['tool_name']} | "
+                    f"status={wc['status']} | hint=mini-harness resolve {summary.session_id} {wc['call_id']} --as succeeded|failed|--retry",
+                    file=sys.stderr,
+                )
+            return 3
         if summary.final_text:
             print(summary.final_text)
         return 0 if summary.status == "completed" else 1
 
     if args.command == "resume":
-        print(
-            f"session_id={args.session_id} | error=SQLite persistence and resume arrive in v0.3 (G3)",
-            file=sys.stderr,
+        db_path = Path(args.db)
+        if not db_path.exists():
+            print(f"session_id={args.session_id} | error=DB not found: {db_path}", file=sys.stderr)
+            return 2
+        store = SQLiteStore(db_path)
+        sess = store.get_session(args.session_id)
+        if sess is None:
+            print(f"session_id={args.session_id} | error=session not found", file=sys.stderr)
+            return 2
+        workdir = Path(str(sess["workdir"])).resolve()
+        registry = ToolRegistry()
+        register_builtin_tools(registry, workdir)
+        hooks = HookManager()
+        hooks.on_pre_tool(make_workspace_permission_hook(workdir))
+        strategy = build_context_strategy(
+            strategy_name=str(sess["strategy"]),
+            artifacts_dir=workdir / ".artifacts",
         )
-        return 2
+        llm = (
+            MockLLMClient([ScriptedTurn(text="Resumed mock session completed.")])
+            if args.mock
+            else AnthropicLLMClient(model=args.model or str(sess["model"]))
+        )
+        harness = AgentHarness(
+            llm=llm,
+            tools=registry,
+            hooks=hooks,
+            max_turns=args.max_turns,
+            on_turn_metrics=lambda m: print(format_turn_line(m)),
+            context_strategy=strategy,
+            store=store,
+            workdir=workdir,
+            model_name=str(sess["model"]),
+            provider_name="mock" if args.mock else "anthropic",
+        )
+        summary = harness.resume(args.session_id)
+        if summary.resume_info is not None:
+            print(format_resume_line(summary.resume_info))
+        print(format_summary_line(summary))
+        if summary.status == "waiting_human":
+            for wc in summary.waiting_calls:
+                print(
+                    f"waiting_human | call_id={wc['call_id']} | tool={wc['tool_name']} | "
+                    f"status={wc['status']} | hint=mini-harness resolve {summary.session_id} {wc['call_id']} --as succeeded|failed|--retry",
+                    file=sys.stderr,
+                )
+            return 3
+        if summary.final_text:
+            print(summary.final_text)
+        return 0 if summary.status == "completed" else 1
 
     if args.command == "resolve":
+        db_path = Path(args.db)
+        if not db_path.exists():
+            print(
+                f"session_id={args.session_id} | call_id={args.call_id} | error=DB not found: {db_path}",
+                file=sys.stderr,
+            )
+            return 2
+        store = SQLiteStore(db_path)
         decision = "retry" if args.retry else args.resolve_as
+        try:
+            outcome = store.record_human_resolution(
+                session_id=args.session_id,
+                call_id=args.call_id,
+                decision=decision,
+                note=args.note,
+            )
+        except (KeyError, ValueError, InvalidStateTransitionError) as exc:
+            print(
+                f"session_id={args.session_id} | call_id={args.call_id} | error={exc}",
+                file=sys.stderr,
+            )
+            return 2
         print(
-            f"session_id={args.session_id} | call_id={args.call_id} | decision={decision} | "
-            "error=SQLite persistence and resolve arrive in v0.3 (G3)",
-            file=sys.stderr,
+            f"session_id={outcome.session_id} | call_id={outcome.call_id} | "
+            f"tool_name={outcome.tool_name} | prev_status={outcome.prev_status} | "
+            f"new_status={outcome.new_status} | decision={outcome.decision} | "
+            f"audit_event_seq={outcome.audit_event_seq} | next_action={outcome.next_action}"
         )
-        return 2
+        return 0
 
     if args.command == "stats":
         if args.mock_demo or args.db is None:
@@ -178,11 +282,17 @@ def main(argv: list[str] | None = None) -> int:
             summary = harness.run("stats demo")
             print(format_stats_table("full-history", summary, as_json=args.as_json))
             return 0
-        print(
-            f"session_id={args.session_id} | error=SQLite stats lookup arrives in v0.3 (G3)",
-            file=sys.stderr,
-        )
-        return 2
+        db_path = Path(args.db)
+        if not db_path.exists():
+            print(f"session_id={args.session_id} | error=DB not found: {db_path}", file=sys.stderr)
+            return 2
+        store = SQLiteStore(db_path)
+        row = store.get_session_stats(args.session_id)
+        if row is None:
+            print(f"session_id={args.session_id} | error=session not found", file=sys.stderr)
+            return 2
+        print(format_stats_row(row, as_json=args.as_json))
+        return 0
 
     return 2
 
