@@ -1,7 +1,7 @@
 # Changelog
 
 All notable changes to this project are recorded here. Versions correspond to the
-Gate milestones documented in `docs/00-supervisor-review.md`.
+Gate milestones documented in the archived [supervisor review](https://github.com/fliu0068-cmyk/mini-harness-docs/blob/main/docs/00-supervisor-review.md).
 
 ## 0.6.0
 
@@ -9,7 +9,7 @@ Gate milestones documented in `docs/00-supervisor-review.md`.
   worker process with `SIGKILL` and resumes from a **new OS process** via
   `mini_harness.cli resume`; 3 scenarios (F5/F4c/F6) x 5 repeats = 15/15 PASS,
   `dup_side_effects=0`, `lost_results=0`, `orphan_processes=0`, SQLite integrity ok.
-- **P0-2 positioning**: `docs/15-comparison.md` compares Temporal / DBOS / LangGraph
+- **P0-2 positioning**: [docs/15-comparison.md](https://github.com/fliu0068-cmyk/mini-harness-docs/blob/main/docs/15-comparison.md) compares Temporal / DBOS / LangGraph
   with mini-harness, states explicitly that this is not a new paradigm, and adds 12
   interview Q&A. README gains a short "why not Temporal/DBOS/LangGraph" section.
 - **P0-3 engineering facade**: GitHub Actions CI (Python 3.11/3.12), version `0.6.0`

@@ -14,8 +14,6 @@
 
 这**不是**一个新 Agent 框架，也**不是**生产级系统。它是一个个人工程练习：代码可读、测试可跑、数据可复现，边界写清楚。
 
-> 原版长 README 已备份到 [`docs/README-full.md`](docs/README-full.md)。
-
 ## 快速开始
 
 需要 Python 3.11+（当前 CI 覆盖 3.11 / 3.12）。
@@ -91,7 +89,7 @@ F5/F4c/F6 三类边界 × 5 次 = **15/15**，`dup=0 / lost=0 / orphan=0 / integ
 
 本项目是单机 SQLite 的极小实现，只聚焦两件事：工具级副作用契约、prompt-cache-aware 压缩。
 生产/分布式场景应直接使用上述成熟方案。差异表、官方来源与 12 条面试问答见
-[`docs/15-comparison.md`](docs/15-comparison.md)。
+[mini-harness-docs · docs/15](https://github.com/fliu0068-cmyk/mini-harness-docs/blob/main/docs/15-comparison.md)。
 
 ## 常用命令
 
@@ -122,18 +120,19 @@ src/mini_harness/
 scripts/demo.py               一键 demo
 tests/                        pytest
 benchmarks/                   可复现 benchmark
-docs/                         设计、评测、评审与边界
+docs/                         核心设计/证据（评审、计划与历史见外部档案）
 ```
 
 更多细节：
 
+- 完整评审/计划/历史档案：<https://github.com/fliu0068-cmyk/mini-harness-docs>
 - 设计边界：`docs/01-boundaries.md`
 - 状态/事务：`docs/02-state-model.md`
 - 工具契约：`docs/03-tool-contract.md`
 - Benchmark：`docs/10-benchmark-report.md`
-- 对标定位：`docs/15-comparison.md`
+- 对标定位：[mini-harness-docs · docs/15](https://github.com/fliu0068-cmyk/mini-harness-docs/blob/main/docs/15-comparison.md)
 - 真实崩溃证据：`docs/16-v0.6-real-crash-evidence.md`
-- 最终评审：`docs/13-g5-final-review.md`
+- 最终评审：[mini-harness-docs · docs/13](https://github.com/fliu0068-cmyk/mini-harness-docs/blob/main/docs/13-g5-final-review.md)
 
 ## 已知边界
 

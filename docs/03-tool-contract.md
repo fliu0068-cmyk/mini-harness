@@ -1,7 +1,7 @@
 # 03 · 工具契约与幂等/恢复策略
 
 > 对应门禁：G0（解决 P0-2，已按审阅意见补齐 C2 外置指针格式、C3 超时矩阵与 C5 权限挂起联动）  
-> 最后更新：2026-12-08
+> 最后更新：2026-12-09
 
 ---
 
@@ -34,15 +34,20 @@ class ToolSpec:
     description: str                                   # 给模型看的简明描述（冻结在 tools_schema 中）
     input_schema: dict                                 # JSON Schema（用于参数校验与发给 LLM）
     side_effect: Literal["idempotent", "keyed-idempotent", "unsafe"]
-    supports_idempotency_key: bool                     # 是否支持幂等键探测/去重
+    supports_idempotency_key: bool                     # 元数据标记；内置 keyed 工具均绑定 probe（注册期仅校验 flag=True）
     compensatable: bool                                # 是否提供补偿处理器（如回滚备份）
     timeout_s: float                                   # 单次执行硬超时（秒）
     max_retries: int                                   # 仅针对瞬时错误（如网络/临时锁）的重试上限；unsafe 必须为 0
 ```
 
-约束校验（注册期强校验）：
+约束校验（注册期强校验，实现在 `ToolSpec.__post_init__`）：
 - `side_effect == "unsafe"` 时，`max_retries` 必须为 `0`，否则注册直接报错；
-- `side_effect == "keyed-idempotent"` 时，`supports_idempotency_key` 必须为 `True`，且必须绑定一个 `probe(args, expected_meta) -> ProbeResult` 探测函数（用于崩溃点 4/5 及超时恢复判定）。
+- `side_effect == "keyed-idempotent"` 时，`supports_idempotency_key` 必须为 `True`；
+- `timeout_s` 必须为正数。
+
+说明：注册期**不强制**绑定 probe；`ToolRegistry.probe()` 在未注册 probe 时返回
+`ProbeResult("not_applied", "no probe registered")`。内置 `write_file` / `edit_file`
+都显式绑定了 probe；"keyed 必须绑定 probe"在本项目是契约约定 + 代码审查约束，不是注册期强校验。
 
 ---
 
@@ -55,7 +60,10 @@ idempotency_key  = sha256(f"{session_id}|{turn_id}|{tool_use_id}|{tool_name}|{ca
 
 设计要点：
 - **包含 `turn_id` 与 `tool_use_id`**：
-  - 同一轮、同一次 `tool_use_id` 在崩溃恢复或重试时，算出**完全相同的 `idempotency_key`**，命中 `tool_calls` 账本实现去重；
+  - 同一轮、同一次 `tool_use_id` 在崩溃恢复或重试时，算出**完全相同的 `idempotency_key`**；
+    恢复路径复用已存在的 `tool_calls` 行（不会重复插入），`UNIQUE(session_id, idempotency_key)` 在 DB 层兜底。
+    注意：`SQLiteStore.get_tool_call_by_idempotency_key()` 是预留查询接口，主循环当前未用它做"按键查账本"；
+    实际的恢复去重来自"复用 turn/call 行 + 状态机 + probe"。
   - 如果模型在**后续不同轮次**主动再次修改同一文件，会产生新的 `turn_id` 和 `tool_use_id`，不会错误命中旧轮次的结果。
 - `tool_calls` 表对 `(session_id, idempotency_key)` 建 `UNIQUE` 约束，数据库层兜底防重复插入。
 
@@ -68,8 +76,8 @@ idempotency_key  = sha256(f"{session_id}|{turn_id}|{tool_use_id}|{tool_name}|{ca
 | `read_file` | `idempotent` | False | False | 10s | 1 | 无副作用，直接重放 |
 | `glob` | `idempotent` | False | False | 10s | 1 | 无副作用，直接重放 |
 | `grep` | `idempotent` | False | False | 15s | 1 | 无副作用，直接重放 |
-| `write_file` | `keyed-idempotent` | True | True（写前留 `.bak` 快照） | 15s | 1 | 采用“写临时文件 + `os.replace` 原子替换”；恢复探测比对目标文件当前 SHA-256 与预期写入内容 SHA-256：一致即补记 `succeeded`，不一致则重放 |
-| `edit_file` | `keyed-idempotent` | True | True（写前留 `.bak` 快照） | 15s | 1 | 写前记录原文件哈希 `before_hash` 与预期替换后哈希 `after_hash`；恢复探测若当前文件哈希 == `after_hash` 则补记 `succeeded`（不重复替换），若 == `before_hash` 则安全重放；若都不匹配（被外部篡改）则标 `failed` 交人工 |
+| `write_file` | `keyed-idempotent` | True | True（仅元数据标记；当前不自动创建 `.bak`、不执行自动补偿） | 15s | 1 | 采用“写临时文件 + `os.replace` 原子替换”；恢复探测比对目标文件当前 SHA-256 与预期写入内容 SHA-256：一致即补记 `succeeded`，不一致则重放 |
+| `edit_file` | `keyed-idempotent` | True | True（仅元数据标记；当前不自动创建 `.bak`、不执行自动补偿） | 15s | 1 | 写前记录原文件哈希 `before_hash` 与预期替换后哈希 `after_hash`；恢复探测若当前文件哈希 == `after_hash` 则补记 `succeeded`（不重复替换），若 == `before_hash` 则安全重放；若都不匹配（被外部篡改）则标 `failed` 交人工 |
 | `bash` | `unsafe` | False | False | 60s | 0 | 崩溃或超时后无法保证命令未产生外部/文件系统副作用，**一律标 `unknown` 并挂起 `waiting_human`**，人工核对后通过 `resolve` 决议 |
 | `bash_background`（v0.4） | `unsafe` | False | False | 60s | 0 | 后台命令，进程组独立；崩溃/超时同样**一律标 `unknown` 并挂起 `waiting_human`**，绝不自动重放；提交/收集/取消见 `docs/08` §1.7 |
 | `bash_collect`（v0.4） | `idempotent` | False | False | 10s | 1 | 按 `task_id` 只读查询后台任务状态/输出，可安全重放 |
