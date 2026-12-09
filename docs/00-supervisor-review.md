@@ -12,7 +12,7 @@
 
 > **G6 独立评审：通过（G6.PASS）。**
 > 67 tests；真实 SIGKILL 15/15；CI py3.11/3.12 green；wheel 可安装；对标文档完成。
-> 用户已决定**不添加 LICENSE**（默认保留所有权利）；`v0.6.0` tag/Release 由 Lead 收尾。
+> 用户已决定**不添加 LICENSE**（默认保留所有权利）；`v0.6.0` tag/Release 已发布：<https://github.com/fliu0068-cmyk/mini-harness/releases/tag/v0.6.0>
 
 **当前评分：9/10（v0.6 可信度硬化，G6 通过）；可行性高。**
 
@@ -572,6 +572,7 @@ G0–G6 全部通过。项目当前状态：
 | 2026-12-08 | 执行 Agent 提交 v0.6（分支 `feat/v0.6-credibility`，基线 `81c4287`；`feat(v0.6): real crash evidence and credibility  gate: G6`）：P0-1 真实 SIGKILL + 新进程 resume 15/15、P0-2 `docs/15-comparison.md` 对标/定位/12 问答、P0-3 CI/0.6.0/wheel 安装 smoke；**67 tests**；demo 4/4；v0.2/v0.3/v0.4 benchmark 未退化 | v0.6 交付物已提交，**待独立 G6 supervisor 审阅**（执行 Agent 未自宣 G6 通过；远端 CI run `48067500490` py3.11/py3.12 均 success；LICENSE 待用户确认，未提交；未建 tag/Release） | 等独立 G6 supervisor 审阅；通过后由 Lead 补 tag/Release 收尾 |
 | 2026-12-08 | 独立 G6 终审 `docs/17-g6-supervisor-review.md`（HEAD `f9a4c18`） | **G6 通过（G6.PASS）**：67 tests；真实 SIGKILL 15/15；CI py3.11/3.12 green；wheel 安装通过；对标文档完成；无 Must | LICENSE 待用户确认；合并 main 后打 `v0.6.0` tag / Release |
 | 2026-12-09 | 用户决策：暂不添加 LICENSE；发布 GitHub tag + Release + wheel/sdist | 不伪造 MIT；README 明确 all rights reserved | 创建 `v0.6.0` tag/Release 并附证据 |
+| 2026-12-09 | Lead 发布 `v0.6.0` tag + GitHub Release（wheel/sdist） | 发布地址：<https://github.com/fliu0068-cmyk/mini-harness/releases/tag/v0.6.0> | 项目收尾；后续只做真实 API benchmark（P1）或面试材料 |
 
 ### 变更记录
 
@@ -588,7 +589,7 @@ G0–G6 全部通过。项目当前状态：
 - 2026-12-08：提交 v0.4 Concurrency+Backoff+Backpressure：59 tests；Benchmark C 实测后台并发峰值 4/20（上限 4）、取消残留进程组 0、429/529 有界退避（max_retries+1 次调用后干净失败）、背压队列深度 <= 上限；F1–F9 11/11 与 G2 两项 benchmark 数值未退化；未越界 v0.5；待独立 G4 supervisor 审阅。
 - 2026-12-08：独立 G4 终审 PASS；并发上限/取消无残留/429 退避上界均硬证明；进入 v0.5。
 - 2026-12-08：v0.5 收尾完成；独立 G5 三轮审阅后 PASS；66 tests、demo 4/4、M1–M4 闭环；S6 为部分补齐/书面接受；项目 v0.5 收尾。
-- 2026-12-08：v0.6 可信度硬化完成；独立 G6 审阅 PASS；真实 SIGKILL 15/15、67 tests、CI green、wheel 可安装；LICENSE/tag/Release 待用户与 Lead 收尾。
+- 2026-12-09：v0.6 可信度硬化完成；独立 G6 审阅 PASS；真实 SIGKILL 15/15、67 tests、CI green、wheel 可安装；用户决定不添加 LICENSE；`v0.6.0` tag/Release 已发布（wheel/sdist）。
 
 ---
 
@@ -668,7 +669,7 @@ G0–G6 全部通过。项目当前状态：
 - **G6（v0.6 真实崩溃证据 + 对标定位 + 工程门面）交付证据（分支 `feat/v0.6-credibility`）**：
   1. **P0-1 真实进程级崩溃**：新增 `benchmarks/v06_crash_worker.py`、`benchmarks/bench_v06_real_sigkill.py`、`tests/test_v06_real_sigkill.py`、`docs/16-v0.6-real-crash-evidence.md`、`benchmarks/results/v06-real-sigkill-report.md`。3 场景（F5-real / F4c-real / F6-real）× 5 次 = **15 次真实 `SIGKILL`**：父进程 `waitpid rc=-9` 15/15、新 OS 进程 `cli resume` pid 均不同 15/15、`dup_side_effects=0`、`unsafe_auto_replays=0`、`lost_results=0`、`integrity_ok=15/15`、`orphan_processes=0`、`retries=0`；连跑 3 次均 15/15。暂停点只在 worker 的测试子类中实现，`src/` 恢复状态机零行为改动；与 in-process F1–F9 的关系在 `docs/16` §5 写明（互补，不替代、不混报）。
   2. **P0-2 对标与定位**：新增 `docs/15-comparison.md`（Temporal / DBOS / LangGraph 各 ≥2 条官方 URL，访问日期 2026-12-08；9 个对比维度；12 条面试问答；明确"不是新范式、不宣称更好、生产用成熟方案"）；README 仅新增 8–15 行短节并链接该文档；未出现"首个/独创/novel/全面超越/优于 Temporal/优于 DBOS"等过度承诺表述（grep 0 命中）。
-  3. **P0-3 工程门面**：新增 `.github/workflows/ci.yml`（Python 3.11/3.12：pytest、demo、4 个既有 benchmark、v0.6 real-kill、`python -m build` + `twine check` + 干净 venv 安装 wheel 与 CLI smoke）；`pyproject.toml` / `src/mini_harness/__init__.py` / CLI `--version` / README 状态统一为 **0.6.0**；新增 `CHANGELOG.md`；`.gitignore` 补 `dist/`、`build/`、`*.egg-info/`。本地实测：`python -m build` 成功、`twine check` PASSED、全新 venv 安装 wheel 后 `mini-harness --version`=0.6.0、`stats --mock-demo` exit 0、`run --mock` exit 0。**按任务要求未提交 LICENSE**（等用户确认 MIT），未打 tag/建 GitHub Release，均留给 G6 审阅后由 Lead 收尾。**远端 GitHub Actions 实测**：run `48067500490`（commit `92c89bc`）的 `test (py3.11)` 与 `test (py3.12)` 两个 job 均 **success**（<https://github.com/fliu0068-cmyk/mini-harness/actions/runs/48067500490>，2026-12-08）；本地无 Python 3.11，故 3.11 证据以远端 CI 为准。
+  3. **P0-3 工程门面**：新增 `.github/workflows/ci.yml`（Python 3.11/3.12：pytest、demo、4 个既有 benchmark、v0.6 real-kill、`python -m build` + `twine check` + 干净 venv 安装 wheel 与 CLI smoke）；`pyproject.toml` / `src/mini_harness/__init__.py` / CLI `--version` / README 状态统一为 **0.6.0**；新增 `CHANGELOG.md`；`.gitignore` 补 `dist/`、`build/`、`*.egg-info/`。本地实测：`python -m build` 成功、`twine check` PASSED、全新 venv 安装 wheel 后 `mini-harness --version`=0.6.0、`stats --mock-demo` exit 0、`run --mock` exit 0。**按任务要求未提交 LICENSE**（用户后续决定不添加 LICENSE，默认保留所有权利），未打 tag/建 GitHub Release，均留给 G6 审阅后由 Lead 收尾。**远端 GitHub Actions 实测**：run `48067500490`（commit `92c89bc`）的 `test (py3.11)` 与 `test (py3.12)` 两个 job 均 **success**（<https://github.com/fliu0068-cmyk/mini-harness/actions/runs/48067500490>，2026-12-08）；本地无 Python 3.11，故 3.11 证据以远端 CI 为准。
   4. **回归证据**：`PYTHONPATH=src:. pytest -q` → **67 passed**（66 + 1 条真实 SIGKILL 回归）；`scripts/demo.py` → 4/4 PASS；`bench_v02_compaction`（48,192 tok / prefix 100% / hit 92.14% / cost 0.002696 / success 100% / broken 0）、`bench_v02_summary_compaction`（100,918 tok / prefix 100% / hit 79.52% / cost 0.008401 / compactions 5/5/5）、`bench_v03_fault_matrix`（11/11、unsafe replay 0、avg_resume≈1.6ms、integrity ok）、`bench_v04_concurrency_backoff`（Overall PASS）均与归档一致。
   5. **条件项 / 未做**：真实 API benchmark（B）因本机无凭据、无 `.env`，保持 P1 条件项，未做、未写假数据；多进程 SQLite 写边界（F）、文档索引瘦身（E）、LICENSE、PyPI、tag/Release 均未纳入本次提交，留给 Lead/用户决策。
   6. **未越界**：未改 G3 resume 状态机 / `storage/` 事务契约 / v0.4 并发退避核心；`src/` 仅改版本号与 CLI `--version`；未新增计划外功能；**不自行宣布 G6 PASS**，交独立 G6 supervisor 审阅。

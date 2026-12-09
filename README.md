@@ -151,6 +151,7 @@ docs/                         设计、评测、评审与边界
 
 ## 状态
 
-v0.6：67 个测试通过，demo 4/4，真实 SIGKILL 15/15，wheel 可安装（`pip install dist/*.whl`）。
+v0.6：67 个测试通过，demo 4/4，真实 SIGKILL 15/15，wheel 可安装（`pip install dist/*.whl`）。  
+Release：[v0.6.0](https://github.com/fliu0068-cmyk/mini-harness/releases/tag/v0.6.0)（wheel + sdist）。  
 CI：GitHub Actions（Python 3.11 / 3.12）跑测试、demo、benchmark、wheel 构建与安装 smoke。
 这是一个学习/作品集项目，适合说明“我理解 Agent runtime 的哪些部分”，不代表生产可用。
