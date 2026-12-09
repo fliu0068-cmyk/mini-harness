@@ -144,6 +144,11 @@ docs/                         设计、评测、评审与边界
 - 单机单文件 SQLite，不是分布式存储。
 - `naive-truncate` 是刻意设计的反例，不是推荐策略。
 
+## License
+
+未添加 LICENSE 文件；代码默认保留所有权利（all rights reserved），不授予复用/分发许可。  
+可以阅读、学习和在面试中讨论；如需复用，请先联系作者。
+
 ## 状态
 
 v0.6：67 个测试通过，demo 4/4，真实 SIGKILL 15/15，wheel 可安装（`pip install dist/*.whl`）。

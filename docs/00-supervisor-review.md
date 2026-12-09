@@ -12,7 +12,7 @@
 
 > **G6 独立评审：通过（G6.PASS）。**
 > 67 tests；真实 SIGKILL 15/15；CI py3.11/3.12 green；wheel 可安装；对标文档完成。
-> LICENSE 待用户确认，v0.6.0 tag/Release 待 Lead 收尾；未伪造“已发布”。
+> 用户已决定**不添加 LICENSE**（默认保留所有权利）；`v0.6.0` tag/Release 由 Lead 收尾。
 
 **当前评分：9/10（v0.6 可信度硬化，G6 通过）；可行性高。**
 
@@ -571,6 +571,7 @@ G0–G6 全部通过。项目当前状态：
 | 2026-12-08 | 独立 G5 终审 `docs/11`/`docs/12`/`docs/13`（HEAD `5336475` + 文档修订） | **G5 通过（G5.PASS）**：66 tests；demo 4/4；M1–M4 闭环；S6 口径为部分补齐/书面接受 | 项目 v0.5 收尾；可对外展示 |
 | 2026-12-08 | 执行 Agent 提交 v0.6（分支 `feat/v0.6-credibility`，基线 `81c4287`；`feat(v0.6): real crash evidence and credibility  gate: G6`）：P0-1 真实 SIGKILL + 新进程 resume 15/15、P0-2 `docs/15-comparison.md` 对标/定位/12 问答、P0-3 CI/0.6.0/wheel 安装 smoke；**67 tests**；demo 4/4；v0.2/v0.3/v0.4 benchmark 未退化 | v0.6 交付物已提交，**待独立 G6 supervisor 审阅**（执行 Agent 未自宣 G6 通过；远端 CI run `48067500490` py3.11/py3.12 均 success；LICENSE 待用户确认，未提交；未建 tag/Release） | 等独立 G6 supervisor 审阅；通过后由 Lead 补 tag/Release 收尾 |
 | 2026-12-08 | 独立 G6 终审 `docs/17-g6-supervisor-review.md`（HEAD `f9a4c18`） | **G6 通过（G6.PASS）**：67 tests；真实 SIGKILL 15/15；CI py3.11/3.12 green；wheel 安装通过；对标文档完成；无 Must | LICENSE 待用户确认；合并 main 后打 `v0.6.0` tag / Release |
+| 2026-12-09 | 用户决策：暂不添加 LICENSE；发布 GitHub tag + Release + wheel/sdist | 不伪造 MIT；README 明确 all rights reserved | 创建 `v0.6.0` tag/Release 并附证据 |
 
 ### 变更记录
 
