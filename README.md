@@ -132,6 +132,7 @@ docs/                         设计、评测、评审与边界
 - 工具契约：`docs/03-tool-contract.md`
 - Benchmark：`docs/10-benchmark-report.md`
 - 对标定位：`docs/15-comparison.md`
+- LCC 横向/纵向对比：`docs/18-lcc-vs-mini-harness.md`
 - 真实崩溃证据：`docs/16-v0.6-real-crash-evidence.md`
 - 最终评审：`docs/13-g5-final-review.md`
 
