@@ -9,6 +9,8 @@ import pytest
 from mini_harness.hooks import HookManager, PreToolDecision, make_workspace_permission_hook
 from mini_harness.tools import ToolRegistry, ToolSpec, register_builtin_tools
 from mini_harness.types import ToolCallRequest
+from mini_harness.loop import AgentHarness, MockLLMClient, ScriptedTurn
+from mini_harness.storage import SQLiteStore
 
 
 def test_unsafe_tool_rejects_nonzero_retries() -> None:
@@ -65,6 +67,29 @@ def test_builtin_tools_crud_and_sorted_schema(tmp_path: Path) -> None:
 
     ok, out = reg.execute("bash", {"command": "echo ok_from_bash"})
     assert ok and out == "ok_from_bash"
+
+
+def test_bash_nonzero_exit_preserves_output_and_records_failure(tmp_path: Path) -> None:
+    reg = ToolRegistry()
+    register_builtin_tools(reg, tmp_path)
+    assert reg.get_spec("bash").side_effect == "unsafe"
+    assert reg.get_spec("bash").max_retries == 0
+    assert reg.execute("bash", {"command": "printf success"}) == (True, "success")
+    call = ToolCallRequest(id="bash-fails", name="bash", input={
+        "command": "printf x >> effect.txt; printf out; printf err >&2; exit 7"
+    })
+    llm = MockLLMClient([ScriptedTurn(tool_calls=[call]), ScriptedTurn(text="done")])
+    store = SQLiteStore(tmp_path / "test.db")
+    result = AgentHarness(llm=llm, tools=reg, hooks=HookManager(), store=store, workdir=tmp_path).run("run", session_id="bash-test")
+    assert result.status == "completed"
+    row = store.get_session_tool_calls("bash-test")[0]
+    assert row["status"] == "failed" and row["attempt_count"] == 1
+    assert "exit status 7" in row["result_text"]
+    assert "out" in row["result_text"] and "err" in row["result_text"]
+    assert (tmp_path / "effect.txt").read_text() == "x"
+    blocks = [b for m in llm.recorded_requests[1].messages for b in (m.get("content") if isinstance(m.get("content"), list) else []) if isinstance(b, dict) and b.get("tool_use_id") == "bash-fails"]
+    assert len(blocks) == 1 and "exit status 7" in blocks[0]["content"]
+    assert blocks[0]["is_error"] is True
 
 
 def test_read_file_pagination_and_workspace_boundary(tmp_path: Path) -> None:

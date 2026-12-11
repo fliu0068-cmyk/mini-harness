@@ -196,7 +196,9 @@ def register_builtin_tools(
             stdout, stderr = process.communicate(timeout=timeout_s)
             output = (stdout + stderr).strip()
             if process.returncode != 0:
-                return f"Error: exit status {process.returncode}\n{output}"
+                # A nonzero exit is a failed tool result, but may still have
+                # produced side effects; bash remains unsafe and is not retried.
+                raise RuntimeError(f"exit status {process.returncode}\n{output[:50_000]}")
             return output[:50_000] if output else "(no output)"
         except subprocess.TimeoutExpired as exc:
             _stop_process_group(process)

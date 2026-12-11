@@ -191,21 +191,10 @@ class AgentHarness:
                     )
                     return "succeeded", processed
                 if probe_res.status == "conflict":
-                    if tool_name == "write_file":
-                        # Keep the call unknown so resolve can record a human
-                        # decision; automatic continuation could overwrite edits.
-                        self.store.mark_waiting_human(session_id, turn_id, call_id=call_id, reason=probe_res.detail)
-                        return "waiting_human", ""
-                    msg = f"Error: conflict during recovery probe: {probe_res.detail}"
-                    self.store.tx6_record_tool_result(
-                        session_id=session_id,
-                        turn_id=turn_id,
-                        call_id=call_id,
-                        new_status="failed",
-                        result_text=msg,
-                        error_text=msg,
-                    )
-                    return "failed", msg
+                    # An uncertain side effect requires a human decision for
+                    # every keyed tool, including custom and legacy tools.
+                    self.store.mark_waiting_human(session_id, turn_id, call_id=call_id, reason=probe_res.detail)
+                    return "waiting_human", ""
                 # not_applied -> fall through to execute once (unknown -> executing)
             # idempotent or keyed-idempotent(not_applied): proceed to execute
             return self._run_tool_with_tx5_tx6(session_id, turn_id, call_id, tc_req, side_effect, probe_meta)
@@ -318,19 +307,8 @@ class AgentHarness:
                         )
                         return "succeeded", processed
                     if probe_res.status == "conflict":
-                        if tc_req.name == "write_file":
-                            self.store.mark_waiting_human(session_id, turn_id, call_id=call_id, reason=probe_res.detail)
-                            return "waiting_human", ""
-                        msg = f"Error: timeout probe conflict: {probe_res.detail}"
-                        self.store.tx6_record_tool_result(
-                            session_id=session_id,
-                            turn_id=turn_id,
-                            call_id=call_id,
-                            new_status="failed",
-                            result_text=msg,
-                            error_text=msg,
-                        )
-                        return "failed", msg
+                        self.store.mark_waiting_human(session_id, turn_id, call_id=call_id, reason=probe_res.detail)
+                        return "waiting_human", ""
                     # not_applied -> safe single replay
                     self.store.tx5_mark_executing(call_id, probe_meta=probe_meta)
                     succeeded, raw_output = self.tools.execute(tc_req.name, tc_req.input)
@@ -601,6 +579,7 @@ class AgentHarness:
                             "type": "tool_result",
                             "tool_use_id": str(row["tool_use_id"]),
                             "content": out_text,
+                            **({"is_error": True} if tstatus in {"failed", "blocked_by_hook"} else {}),
                         }
                     )
                 if blocked_on_human:
@@ -712,6 +691,7 @@ class AgentHarness:
                             "type": "tool_result",
                             "tool_use_id": str(row["tool_use_id"]),
                             "content": out_text,
+                            **({"is_error": True} if tstatus in {"failed", "blocked_by_hook"} else {}),
                         }
                     )
                 if blocked_on_human:
@@ -746,6 +726,7 @@ class AgentHarness:
                                 "type": "tool_result",
                                 "tool_use_id": call.id,
                                 "content": processed,
+                                "is_error": True,
                             }
                         )
                         continue
@@ -764,6 +745,7 @@ class AgentHarness:
                             "type": "tool_result",
                             "tool_use_id": call.id,
                             "content": processed,
+                            **({"is_error": True} if not succeeded else {}),
                         }
                     )
                 history.append({"role": "user", "content": tool_results})

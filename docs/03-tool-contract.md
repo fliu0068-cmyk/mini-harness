@@ -9,7 +9,7 @@
 
 1. **所有工具必须显式声明契约**，未注册契约的工具禁止执行。
 2. **严禁把所有工具包装成“可幂等”**，也**严禁把文件工具的 exactly-once 结论推广到任意外部或 Shell 工具**。
-3. **只有 `idempotent` 和 `keyed-idempotent` 两类工具承诺自动恢复下的「重复副作用 = 0」**；`unsafe` 工具在崩溃或超时导致状态不明时只记录账本并标记 `unknown`，交由人工确认或手动补偿，绝不自动重放。
+3. `idempotent` 可重放；`keyed-idempotent` 只有探测能确认未生效时才可重放，无法确认时等待人工。具体工具的探测和并发边界决定保证范围；`unsafe` 状态不明时绝不自动重放。
 
 ---
 
@@ -46,8 +46,7 @@ class ToolSpec:
 - `timeout_s` 必须为正数。
 
 说明：注册期**不强制**绑定 probe；`ToolRegistry.probe()` 在未注册 probe 时返回
-`ProbeResult("not_applied", "no probe registered")`。内置 `write_file` / `edit_file`
-都显式绑定了 probe；"keyed 必须绑定 probe"在本项目是契约约定 + 代码审查约束，不是注册期强校验。
+`ProbeResult("conflict", ...)`，让结果不明的调用等待人工决议，禁止盲目重放。内置 `write_file` / `edit_file` 都显式绑定了 probe；注册期仍不强制绑定，以兼容已有自定义工具及会话。
 
 ---
 
@@ -76,8 +75,8 @@ idempotency_key  = sha256(f"{session_id}|{turn_id}|{tool_use_id}|{tool_name}|{ca
 | `read_file` | `idempotent` | False | False | 10s | 1 | 无副作用，直接重放 |
 | `glob` | `idempotent` | False | False | 10s | 1 | 无副作用，直接重放 |
 | `grep` | `idempotent` | False | False | 15s | 1 | 无副作用，直接重放 |
-| `write_file` | `keyed-idempotent` | True | True（仅元数据标记；当前不自动创建 `.bak`、不执行自动补偿） | 15s | 1 | 采用“写临时文件 + `os.replace` 原子替换”；恢复探测比对目标文件当前 SHA-256 与预期写入内容 SHA-256：一致即补记 `succeeded`，不一致则重放 |
-| `edit_file` | `keyed-idempotent` | True | True（仅元数据标记；当前不自动创建 `.bak`、不执行自动补偿） | 15s | 1 | 写前记录原文件哈希 `before_hash` 与预期替换后哈希 `after_hash`；恢复探测若当前文件哈希 == `after_hash` 则补记 `succeeded`（不重复替换），若 == `before_hash` 则安全重放；若都不匹配（被外部篡改）则标 `failed` 交人工 |
+| `write_file` | `keyed-idempotent` | True | True（仅元数据标记；当前不自动创建 `.bak`、不执行自动补偿） | 15s | 1 | 使用临时文件和 `os.replace`；恢复时当前状态与预期内容一致则补记成功，仍与执行前状态一致则可重放，冲突或缺少执行前快照则等待人工决议 |
+| `edit_file` | `keyed-idempotent` | True | True（仅元数据标记；当前不自动创建 `.bak`、不执行自动补偿） | 15s | 1 | 写前记录原文件哈希 `before_hash` 与预期替换后哈希 `after_hash`；恢复探测若当前文件哈希 == `after_hash` 则补记 `succeeded`，若 == `before_hash` 则重放；若都不匹配则保持 `unknown` 并等待人工决议 |
 | `bash` | `unsafe` | False | False | 60s | 0 | 崩溃或超时后无法保证命令未产生外部/文件系统副作用，**一律标 `unknown` 并挂起 `waiting_human`**，人工核对后通过 `resolve` 决议 |
 | `bash_background`（v0.4） | `unsafe` | False | False | 60s | 0 | 后台命令，进程组独立；崩溃/超时同样**一律标 `unknown` 并挂起 `waiting_human`**，绝不自动重放；提交/收集/取消见 `docs/08` §1.7 |
 | `bash_collect`（v0.4） | `idempotent` | False | False | 10s | 1 | 按 `task_id` 只读查询后台任务状态/输出，可安全重放 |
@@ -104,7 +103,7 @@ idempotency_key  = sha256(f"{session_id}|{turn_id}|{tool_use_id}|{tool_name}|{ca
 | 位置 / 工具类型 | 超时后状态转移 | 允许动作 | 禁止动作 |
 | :--- | :--- | :--- | :--- |
 | **`idempotent` 工具超时** | `executing → failed`（未达 `max_retries` 时可重试） | 瞬时超时允许重试（上限 `max_retries=1`），耗尽后标 `failed` 回报模型 | 无副作用风险 |
-| **`keyed-idempotent` 工具超时** | `executing → unknown` | **必须转 `unknown` 并执行 `probe` 探测目标状态**：已生效补记 `succeeded`，未生效再按策略重放 | **严禁直接标 `failed` 或盲目重放** |
+| **`keyed-idempotent` 工具超时** | `executing → unknown` | 执行 `probe`：已生效补记成功，确定未生效可重放；冲突或缺少探测器等待人工 | **严禁盲目重放** |
 | **`unsafe` 工具超时** | `executing → unknown`（同时 `turn/session → waiting_human`） | 尝试终止子进程组，保留账本并挂起等待人工 `resolve` | **严禁自动重试或自动标 `failed`** |
 | **`PostToolUse` 钩子超时/失败** | **不改变 `tool_calls.status`**（保持 `succeeded`） | 记录 `events(error)` 并回退安全截断文本 | **严禁把已成功的工具覆盖为 `failed` 触发重复执行** |
 

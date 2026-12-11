@@ -98,7 +98,7 @@ class ToolRegistry:
     ) -> ProbeResult:
         probe_fn = self._probes.get(name)
         if probe_fn is None:
-            return ProbeResult("not_applied", "no probe registered")
+            return ProbeResult("conflict", "no probe registered; unable to establish whether the tool took effect")
         return probe_fn(arguments, expected_meta or {})
 
     def execute(self, name: str, arguments: dict[str, Any]) -> tuple[bool, str]:

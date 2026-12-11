@@ -17,6 +17,7 @@ from mini_harness.storage import (
     SQLiteStore,
 )
 from mini_harness.tools import ToolRegistry, register_builtin_tools
+from mini_harness.tools.base import ToolSpec
 from mini_harness.types import ToolCallRequest
 
 
@@ -28,6 +29,90 @@ def _make_env(tmp_path: Path) -> tuple[Path, SQLiteStore, ToolRegistry, HookMana
     hooks = HookManager()
     hooks.on_pre_tool(make_workspace_permission_hook(tmp_path))
     return db_path, store, reg, hooks
+
+
+def test_keyed_tool_without_probe_does_not_replay_after_crash(tmp_path: Path) -> None:
+    """An old/custom keyed registration without a probe cannot prove a replay safe."""
+    store = SQLiteStore(tmp_path / "legacy.db")
+    registry = ToolRegistry()
+    effects: list[str] = []
+    registry.register(
+        ToolSpec(name="custom", description="custom", input_schema={"type": "object"},
+                 side_effect="keyed-idempotent", supports_idempotency_key=True,
+                 compensatable=False, timeout_s=10, max_retries=0),
+        lambda: effects.append("effect") or "done",
+    )
+    fault = FaultInjector()
+    fault.arm("after_tool_before_tx6", 1)
+    request = ToolCallRequest(id="custom_1", name="custom", input={})
+    with pytest.raises(SimulatedCrashError):
+        AgentHarness(llm=MockLLMClient([ScriptedTurn(tool_calls=[request])]), tools=registry,
+                     hooks=HookManager(), store=store, fault_injector=fault,
+                     workdir=tmp_path).run("run custom", session_id="legacy")
+    result = AgentHarness(llm=MockLLMClient([]), tools=registry, hooks=HookManager(),
+                          store=store, workdir=tmp_path).resume("legacy")
+    assert result.status == "waiting_human"
+    assert effects == ["effect"]
+    assert "probe" in result.waiting_calls[0]["error_text"].lower()
+
+
+@pytest.mark.parametrize("persistent", [False, True])
+def test_tool_failure_and_denial_are_marked_is_error(tmp_path: Path, persistent: bool) -> None:
+    _, store, registry, hooks = _make_env(tmp_path)
+    llm = MockLLMClient([
+        ScriptedTurn(tool_calls=[
+            ToolCallRequest(id="missing", name="read_file", input={"path": "missing.txt"}),
+            ToolCallRequest(id="denied", name="read_file", input={"path": "../outside.txt"}),
+        ]),
+        ScriptedTurn(text="done"),
+    ])
+    result = AgentHarness(llm=llm, tools=registry, hooks=hooks,
+                          store=store if persistent else None, workdir=tmp_path).run("read")
+    assert result.status == "completed"
+    blocks = llm.recorded_requests[1].messages[-1]["content"]
+    assert [(b["tool_use_id"], b.get("is_error")) for b in blocks] == [
+        ("missing", True), ("denied", True)
+    ]
+
+
+def test_tool_failure_remains_is_error_after_crash_resume(tmp_path: Path) -> None:
+    _, store, registry, hooks = _make_env(tmp_path)
+    fault = FaultInjector()
+    fault.arm("after_tool_before_tx6", 1)
+    request = ToolCallRequest(id="missing", name="read_file", input={"path": "missing.txt"})
+    with pytest.raises(SimulatedCrashError):
+        AgentHarness(llm=MockLLMClient([ScriptedTurn(tool_calls=[request])]), tools=registry,
+                     hooks=hooks, store=store, workdir=tmp_path, fault_injector=fault).run("read", session_id="fail-resume")
+    llm = MockLLMClient([ScriptedTurn(text="done")])
+    assert AgentHarness(llm=llm, tools=registry, hooks=hooks, store=store,
+                        workdir=tmp_path).resume("fail-resume").status == "completed"
+    block = llm.recorded_requests[0].messages[-1]["content"][0]
+    assert block["tool_use_id"] == "missing" and block["is_error"] is True
+
+
+def test_keyed_timeout_without_probe_waits_without_replay(tmp_path: Path) -> None:
+    store = SQLiteStore(tmp_path / "timeout.db")
+    registry = ToolRegistry()
+    effects: list[str] = []
+    def timeout_after_effect() -> str:
+        effects.append("effect")
+        raise TimeoutError("unknown outcome")
+    registry.register(
+        ToolSpec(name="custom", description="custom", input_schema={"type": "object"},
+                 side_effect="keyed-idempotent", supports_idempotency_key=True,
+                 compensatable=False, timeout_s=10, max_retries=0), timeout_after_effect,
+    )
+    request = ToolCallRequest(id="custom_1", name="custom", input={})
+    result = AgentHarness(llm=MockLLMClient([ScriptedTurn(tool_calls=[request])]),
+                          tools=registry, hooks=HookManager(), store=store,
+                          workdir=tmp_path).run("run custom", session_id="timeout")
+    assert result.status == "waiting_human" and effects == ["effect"]
+    assert "probe" in result.waiting_calls[0]["error_text"].lower()
+    store.record_human_resolution("timeout", result.waiting_calls[0]["call_id"], "succeeded", "verified externally")
+    llm = MockLLMClient([ScriptedTurn(text="done")])
+    assert AgentHarness(llm=llm, tools=registry, hooks=HookManager(), store=store,
+                        workdir=tmp_path).resume("timeout").status == "completed"
+    assert effects == ["effect"]
 
 
 def test_f1_crash_before_llm_recovers_with_zero_side_effects(tmp_path: Path) -> None:
@@ -338,10 +423,11 @@ def test_edit_recovery_keeps_external_change_after_batched_write(tmp_path: Path)
     with pytest.raises(SimulatedCrashError):
         AgentHarness(llm=MockLLMClient([ScriptedTurn(tool_calls=calls)]), tools=reg, hooks=hooks, store=store, fault_injector=SecondCallCrash(), workdir=tmp_path).run("Update", session_id="batch_conflict")
     target.write_text("external", encoding="utf-8")
-    AgentHarness(llm=MockLLMClient([ScriptedTurn(text="done")]), tools=reg, hooks=hooks, store=store, workdir=tmp_path).resume("batch_conflict")
+    result = AgentHarness(llm=MockLLMClient([ScriptedTurn(text="done")]), tools=reg, hooks=hooks, store=store, workdir=tmp_path).resume("batch_conflict")
     row = next(r for r in store.get_session_tool_calls("batch_conflict") if r["tool_use_id"] == "second")
-    assert row["status"] == "failed"
-    assert "conflict" in row["result_text"].lower()
+    assert result.status == "waiting_human"
+    assert row["status"] == "unknown"
+    assert "externally" in row["error_text"].lower()
     assert row["attempt_count"] == 1
     assert target.read_text(encoding="utf-8") == "external"
 
