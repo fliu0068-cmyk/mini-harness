@@ -142,6 +142,65 @@ def test_cache_stable_read_pages_reconstruct_long_unicode_without_nested_artifac
     assert strategy.stats.externalized_count == 0
 
 
+def test_limited_source_read_is_direct_paged_with_bounded_range(tmp_path: Path) -> None:
+    import re
+    from mini_harness.context import CacheStableStrategy
+
+    lines = ['first', '中' * 450, 'three', 'unrequested']
+    (tmp_path / 'source.txt').write_text('\n'.join(lines), encoding='utf-8')
+    reg = ToolRegistry()
+    register_builtin_tools(reg, tmp_path)
+    strategy = CacheStableStrategy(tmp_path / '.artifacts', artifact_threshold_chars=200)
+    chunks, cursor = [], None
+    for _ in range(10):
+        args = {'path': 'source.txt', **({'cursor': cursor} if cursor else {'offset': 2, 'limit': 2})}
+        with reg.read_page_policy(200, (tmp_path / '.artifacts').resolve()):
+            ok, page = reg.execute('read_file', args)
+        assert ok and len(page) <= 200
+        assert strategy.process_tool_result('s', 'c', 'read_file', page) == page
+        m = re.search(r'\n\[CONTINUE cursor=([^]]+)\]$', page)
+        if m:
+            chunks.append(page[:m.start()]); cursor = m.group(1)
+        else:
+            chunks.append(page.split('\n[SOURCE_CONTINUE', 1)[0]); break
+    else:
+        pytest.fail('pagination did not finish')
+    assert ''.join(chunks) == '\n'.join(lines[1:3])
+    assert 'offset=4' in page and 'unrequested' not in page
+
+
+def test_source_read_cursor_boundaries_and_compatibility(tmp_path: Path) -> None:
+    import re
+    from mini_harness.context import CacheStableStrategy
+
+    reg = ToolRegistry()
+    register_builtin_tools(reg, tmp_path)
+    source = tmp_path / 'source.txt'
+    source.write_bytes(('开始\r\n' + '中' * 400 + '\r\n尾\r\n更多').encode())
+    strategy = CacheStableStrategy(tmp_path / '.artifacts', artifact_threshold_chars=200)
+    call = ToolCallRequest(id='read', name='read_file', input={'path': 'source.txt', 'offset': 2, 'limit': 2})
+    llm = MockLLMClient([ScriptedTurn(tool_calls=[call]), ScriptedTurn(text='done')])
+    AgentHarness(llm=llm, tools=reg, context_strategy=strategy).run('read')
+    page = llm.recorded_requests[1].messages[-1]['content'][0]['content']
+    assert page.startswith('中') and '[CONTINUE cursor=v2:' in page
+    assert 'ARTIFACT_EXTERNALIZED' not in page
+    cursor = re.search(r'\[CONTINUE cursor=([^]]+)\]', page).group(1)
+    with reg.read_page_policy(200, (tmp_path / '.artifacts').resolve()):
+        assert not reg.execute('read_file', {'path': 'source.txt', 'cursor': cursor, 'limit': 2})[0]
+        assert not reg.execute('read_file', {'path': 'source.txt', 'cursor': cursor.replace('v2:', 'v1:')})[0]
+    assert reg.execute('read_file', {'path': 'source.txt', 'offset': 1, 'limit': 1}) == (True, '开始\n... (3 more lines)')
+
+
+def test_limited_source_footer_too_long_fails_visibly(tmp_path: Path) -> None:
+    reg = ToolRegistry()
+    register_builtin_tools(reg, tmp_path)
+    name = 'x' * 120
+    (tmp_path / name).write_text('one\ntwo', encoding='utf-8')
+    with reg.read_page_policy(100, (tmp_path / '.artifacts').resolve()):
+        ok, message = reg.execute('read_file', {'path': name, 'limit': 1})
+    assert not ok and 'threshold' in message
+
+
 def test_read_page_low_threshold_is_a_visible_error_and_full_history_unchanged(tmp_path: Path) -> None:
     from mini_harness.context import CacheStableStrategy
 

@@ -65,17 +65,26 @@ def register_builtin_tools(
             raise ValueError("char_offset must be a non-negative integer")
         target = _resolve_in_workspace(root, path)
         path_hash = sha256_hex(str(target))[:16]
+        source_end = None
         if cursor is not None:
             if offset != 1 or char_offset != 0:
                 raise ValueError("cursor cannot be combined with offset or char_offset")
             if not isinstance(cursor, str) or len(cursor) > 100:
                 raise ValueError("invalid read_file cursor")
-            match = re.fullmatch(r"v1:([0-9a-f]{16}):([1-9][0-9]*):([0-9]+)", cursor)
-            if match is None or match.group(1) != path_hash:
+            match = re.fullmatch(r"v([12]):([0-9a-f]{16}):([1-9][0-9]*):([0-9]+)(?::([1-9][0-9]*))?", cursor)
+            if match is None or match.group(2) != path_hash or (match.group(1) == '1') != (match.group(5) is None):
                 raise ValueError("invalid read_file cursor or cursor path")
-            offset, char_offset = int(match.group(2)), int(match.group(3))
+            offset, char_offset = int(match.group(3)), int(match.group(4))
+            if match.group(1) == '2':
+                if limit is not None:
+                    raise ValueError("source cursor cannot be combined with limit")
+                source_end = int(match.group(5))
+                if offset > source_end:
+                    raise ValueError("invalid source cursor range")
         threshold, artifact_root = registry.current_read_page_policy()
         is_artifact = artifact_root is not None and target.is_relative_to(artifact_root)
+        if cursor is not None and ((source_end is None) != is_artifact):
+            raise ValueError("cursor does not match read_file pagination mode")
         if is_artifact:
             raw = target.read_bytes().decode("utf-8")
             lines = raw.splitlines(keepends=True)
@@ -89,6 +98,8 @@ def register_builtin_tools(
             return ""
         if char_offset > len(lines[offset - 1]):
             raise ValueError("char_offset exceeds starting line length")
+        if source_end is not None and source_end > len(lines):
+            raise ValueError("source cursor range exceeds file length")
         starts = []
         position = 0
         for line in lines:
@@ -96,22 +107,30 @@ def register_builtin_tools(
             position += len(line) if is_artifact else len(line) + 1
         start = starts[offset - 1] + char_offset
         remaining = lines[offset - 1 :]
-        selected = remaining[:limit] if limit is not None and limit < len(remaining) else remaining
+        if source_end is not None:
+            selected = remaining[:max(0, source_end - offset + 1)]
+        else:
+            selected = remaining[:limit] if limit is not None and limit < len(remaining) else remaining
         end_line = offset - 1 + len(selected)
         end = (starts[end_line] - (0 if is_artifact else 1)
                if end_line < len(lines) and selected else (len(raw) if selected else start))
         result = raw[start:end]
         more_lines = len(remaining) - len(selected)
+        source_paged = not is_artifact and threshold is not None and (limit is not None and limit > 0 or source_end is not None)
         if more_lines:
-            result += f"\n... ({more_lines} more lines)"
+            if not source_paged:
+                result += f"\n... ({more_lines} more lines)"
             if not is_artifact and threshold is not None:
-                result += f"\n[SOURCE_CONTINUE path={json.dumps(path, ensure_ascii=False)} offset={offset + len(selected)}]"
-        if not is_artifact:
+                footer = f"\n[SOURCE_CONTINUE path={json.dumps(path, ensure_ascii=False)} offset={offset + len(selected)}]"
+                if source_paged and len(footer) > threshold:
+                    raise ValueError("read_file artifact threshold is too small for a continuation cursor")
+                result += footer
+        if not is_artifact and not source_paged:
             threshold = None
         if threshold is None or len(result) <= threshold:
             return result
         # Reserve room for the cursor; leave enough headroom under the artifact threshold.
-        body_limit = min(3000, threshold - 80)
+        body_limit = min(3000, threshold - 120)
         if body_limit < 1:
             raise ValueError("read_file artifact threshold is too small for a continuation cursor")
         stop = min(start + body_limit, end)
@@ -119,7 +138,11 @@ def register_builtin_tools(
             raise ValueError("read_file artifact threshold is too small for a continuation cursor")
         line_index = bisect_right(starts, stop) - 1
         next_char = stop - starts[line_index]
-        next_cursor = f"v1:{path_hash}:{line_index + 1}:{next_char}"
+        if source_paged:
+            range_end = source_end if source_end is not None else end_line
+            next_cursor = f"v2:{path_hash}:{line_index + 1}:{next_char}:{range_end}"
+        else:
+            next_cursor = f"v1:{path_hash}:{line_index + 1}:{next_char}"
         page = raw[start:stop] + f"\n[CONTINUE cursor={next_cursor}]"
         if len(page) > threshold:
             raise ValueError("read_file artifact threshold is too small for a continuation cursor")
@@ -270,7 +293,7 @@ def register_builtin_tools(
     registry.register(
         ToolSpec(
             name="read_file",
-            description="Read UTF-8 text within workspace; offset is a 1-based line, limit is the maximum line count. To follow CONTINUE, pass its cursor unchanged with the same path. Do not combine cursor with offset or char_offset.",
+            description="Read UTF-8 text within workspace; offset is a 1-based line, limit is the maximum line count. To follow CONTINUE, pass only its cursor and the same path; do not combine cursor with offset, char_offset, or limit.",
             input_schema={
                 "type": "object",
                 "properties": {

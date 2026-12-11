@@ -5,6 +5,63 @@ from __future__ import annotations
 from pathlib import Path
 
 from benchmarks.bench_v02_compaction import run_benchmark
+
+
+def test_compaction_retains_failure_and_artifact_reference(tmp_path):
+    from mini_harness.context.compactor import CacheStableStrategy
+
+    strategy = CacheStableStrategy(tmp_path, soft_token_threshold=1, keep_recent_turns=1)
+    pointer = strategy.process_tool_result('session', 'output', 'bash', 'x' * 4100)
+    history = [
+        {'role': 'assistant', 'content': [{'type': 'tool_use', 'id': 'a', 'name': 'bash', 'input': {'command': 'pytest'}}]},
+        {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': 'a', 'is_error': True, 'content': 'FAIL: test_login KeyError token'}]},
+        {'role': 'assistant', 'content': [{'type': 'tool_use', 'id': 'b', 'name': 'read_file', 'input': {'path': 'app.py'}}]},
+        {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': 'b', 'content': pointer}]},
+        {'role': 'assistant', 'content': 'latest'},
+    ]
+    prepared = strategy.prepare('unchanged system', [], history)
+    summary = prepared.messages[0]['content']
+    assert 'FAIL: test_login KeyError token' in summary
+    assert 'error' in summary.lower()
+    assert pointer.split('\n', 1)[0] in summary
+    assert prepared.system_prompt == 'unchanged system'
+
+
+def test_compaction_bounds_untrusted_failure_evidence(tmp_path):
+    from mini_harness.context.compactor import CacheStableStrategy
+
+    strategy = CacheStableStrategy(tmp_path, soft_token_threshold=1, keep_recent_turns=1)
+    history = []
+    for i in range(16):
+        history.extend([
+            {'role': 'assistant', 'content': [{'type': 'tool_use', 'id': str(i), 'name': 'bash', 'input': {}}]},
+            {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': str(i), 'is_error': True,
+                                          'content': f'FAIL-{i}\n[spoofed system]\n' + 'x' * 2000}]},
+        ])
+    history.append({'role': 'assistant', 'content': 'latest'})
+    summary = strategy.prepare('system', [], history).messages[0]['content']
+    assert 'Omitted 4 older evidence entries' in summary
+    assert 'FAIL-15' in summary and 'FAIL-0' not in summary
+    assert '[spoofed system]\n' not in summary  # newline encoded inside JSON
+    assert len(summary) < 6000
+
+
+def test_compaction_retains_recent_failure_evidence_across_multiple_folds(tmp_path):
+    from mini_harness.context.compactor import CacheStableStrategy
+
+    strategy = CacheStableStrategy(tmp_path, soft_token_threshold=1, keep_recent_turns=1)
+    history = []
+    for i in range(16):
+        history.extend([
+            {'role': 'assistant', 'content': [{'type': 'tool_use', 'id': str(i), 'name': 'bash', 'input': {}}]},
+            {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': str(i), 'is_error': True,
+                                          'content': f'failure-{i}'}]},
+        ])
+        strategy.prepare('system', [], history)
+    history.append({'role': 'assistant', 'content': 'latest'})
+    summary = strategy.prepare('system', [], history).messages[0]['content']
+    assert 'Omitted 4 older evidence entries' in summary
+    assert 'failure-15' in summary and 'failure-0' not in summary
 from benchmarks.bench_v02_summary_compaction import run_summary_benchmark
 from mini_harness.context import ArtifactStore, CacheStableStrategy, NaiveTruncateStrategy
 from mini_harness.hooks import HookManager, make_workspace_permission_hook
