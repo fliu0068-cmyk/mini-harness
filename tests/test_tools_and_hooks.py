@@ -113,6 +113,145 @@ def test_read_file_pagination_and_workspace_boundary(tmp_path: Path) -> None:
     assert schema["input_schema"]["properties"]["offset"]["minimum"] == 1
 
 
+def test_cache_stable_read_pages_reconstruct_long_unicode_without_nested_artifacts(tmp_path: Path) -> None:
+    import re
+    from mini_harness.context import CacheStableStrategy
+
+    text = "一" * 6100 + "\r\n" + "long output\n" * 500 + "尾\n"
+    (tmp_path / ".artifacts").mkdir()
+    (tmp_path / ".artifacts" / "artifact.txt").write_text(text, encoding="utf-8")
+    reg = ToolRegistry()
+    register_builtin_tools(reg, tmp_path)
+    strategy = CacheStableStrategy(tmp_path / ".artifacts", artifact_threshold_chars=400)
+    AgentHarness(llm=MockLLMClient([]), tools=reg, context_strategy=strategy)
+    cursor, chunks = None, []
+    for _ in range(100):
+        with reg.read_page_policy(400, (tmp_path / ".artifacts").resolve()):
+            ok, page = reg.execute("read_file", {"path": ".artifacts/artifact.txt", **({"cursor": cursor} if cursor else {})})
+        assert ok and len(page) <= 400
+        assert strategy.process_tool_result("s", "r", "read_file", page) == page
+        match = re.search(r"\n\[CONTINUE cursor=(v1:[0-9a-f]+:\d+:\d+)\]$", page)
+        if not match:
+            chunks.append(page)
+            break
+        chunks.append(page[:match.start()])
+        cursor = match.group(1)
+    else:
+        pytest.fail("pagination did not finish")
+    assert "".join(chunks) == text
+    assert strategy.stats.externalized_count == 0
+
+
+def test_read_page_low_threshold_is_a_visible_error_and_full_history_unchanged(tmp_path: Path) -> None:
+    from mini_harness.context import CacheStableStrategy
+
+    text = "x" * 300
+    (tmp_path / "long.txt").write_text(text, encoding="utf-8")
+    full = ToolRegistry()
+    register_builtin_tools(full, tmp_path)
+    AgentHarness(llm=MockLLMClient([]), tools=full)
+    assert full.execute("read_file", {"path": "long.txt"}) == (True, text)
+    reg = ToolRegistry()
+    register_builtin_tools(reg, tmp_path)
+    strategy = CacheStableStrategy(tmp_path / ".artifacts", artifact_threshold_chars=10)
+    (tmp_path / ".artifacts").mkdir()
+    (tmp_path / ".artifacts" / "long.txt").write_text(text, encoding="utf-8")
+    llm = MockLLMClient([ScriptedTurn(tool_calls=[ToolCallRequest(id="read", name="read_file", input={"path": ".artifacts/long.txt"})]), ScriptedTurn(text="done")])
+    AgentHarness(llm=llm, tools=reg, context_strategy=strategy).run("read")
+    result = llm.recorded_requests[1].messages[-1]["content"][0]
+    assert result["is_error"] is True
+    assert "threshold" in result["content"].lower()
+    assert "ARTIFACT_EXTERNALIZED" not in result["content"]
+
+
+def test_read_artifact_cursor_respects_offset_limit_and_preserves_unicode(tmp_path: Path) -> None:
+    import re
+    from mini_harness.context import CacheStableStrategy
+
+    reg = ToolRegistry()
+    register_builtin_tools(reg, tmp_path)
+    strategy = CacheStableStrategy(tmp_path / ".artifacts", artifact_threshold_chars=200)
+    AgentHarness(llm=MockLLMClient([]), tools=reg, context_strategy=strategy)
+    text = "skip\n" + "中" * 500 + "\ntail"
+    pointer = strategy.artifact_store.externalize("s", "large", text)
+    cursor, fragments = None, []
+    for _ in range(10):
+        with reg.read_page_policy(200, (tmp_path / ".artifacts").resolve()):
+            args = {"path": pointer.path, "limit": 2, **({"cursor": cursor} if cursor else {"offset": 2})}
+            ok, page = reg.execute("read_file", args)
+        assert ok and len(page) <= 200
+        match = re.search(r"\n\[CONTINUE cursor=(v1:[0-9a-f]+:\d+:\d+)\]$", page)
+        if not match:
+            fragments.append(page)
+            break
+        fragments.append(page[:match.start()])
+        cursor = match.group(1)
+    assert "".join(fragments) == text[len("skip\n"):]
+    for invalid in (-1, True, "1"):
+        ok, message = reg.execute("read_file", {"path": pointer.path, "char_offset": invalid})
+        assert not ok and "char_offset" in message
+
+
+def test_shared_registry_read_policy_is_scoped_to_each_harness(tmp_path: Path) -> None:
+    from mini_harness.context import CacheStableStrategy
+
+    reg = ToolRegistry()
+    register_builtin_tools(reg, tmp_path)
+    strategy = CacheStableStrategy(tmp_path / ".artifacts", artifact_threshold_chars=200)
+    pointer = strategy.artifact_store.externalize("s", "long", "x" * 800)
+    def make_llm():
+        return MockLLMClient([ScriptedTurn(tool_calls=[ToolCallRequest(id="read", name="read_file", input={"path": pointer.path})]), ScriptedTurn(text="done")])
+    paged_llm, full_llm = make_llm(), make_llm()
+    paged = AgentHarness(llm=paged_llm, tools=reg, context_strategy=strategy)
+    full = AgentHarness(llm=full_llm, tools=reg)
+    paged.run("read")
+    full.run("read")
+    paged_result = paged_llm.recorded_requests[1].messages[-1]["content"][0]["content"]
+    full_result = full_llm.recorded_requests[1].messages[-1]["content"][0]["content"]
+    assert "[CONTINUE cursor=" in paged_result and len(paged_result) <= 200
+    assert full_result == "x" * 800
+
+
+def test_persistent_low_threshold_pagination_error_remains_visible(tmp_path: Path) -> None:
+    from mini_harness.context import CacheStableStrategy
+
+    reg = ToolRegistry()
+    register_builtin_tools(reg, tmp_path)
+    strategy = CacheStableStrategy(tmp_path / ".artifacts", artifact_threshold_chars=10)
+    pointer = strategy.artifact_store.externalize("s", "large", "x" * 300)
+    llm = MockLLMClient([ScriptedTurn(tool_calls=[ToolCallRequest(id="read", name="read_file", input={"path": pointer.path})]), ScriptedTurn(text="done")])
+    store = SQLiteStore(tmp_path / "session.db")
+    AgentHarness(llm=llm, tools=reg, context_strategy=strategy, store=store, workdir=tmp_path).run("read", session_id="s")
+    result = llm.recorded_requests[1].messages[-1]["content"][0]
+    assert result["is_error"] is True
+    assert "threshold" in result["content"].lower()
+    assert "ARTIFACT_EXTERNALIZED" not in result["content"]
+
+
+def test_cursor_is_bound_to_path_and_source_continuation_is_unambiguous(tmp_path: Path) -> None:
+    import re
+    from mini_harness.context import CacheStableStrategy
+
+    reg = ToolRegistry()
+    register_builtin_tools(reg, tmp_path)
+    strategy = CacheStableStrategy(tmp_path / ".artifacts", artifact_threshold_chars=200)
+    pointer = strategy.artifact_store.externalize("s", "large", "一" * 600)
+    another = strategy.artifact_store.externalize("s", "another", "一" * 600)
+    with reg.read_page_policy(200, (tmp_path / ".artifacts").resolve()):
+        ok, page = reg.execute("read_file", {"path": pointer.path})
+        assert ok
+        cursor = re.search(r"\[CONTINUE cursor=([^]]+)\]$", page).group(1)
+        for invalid in ("v2:abc:1:0", "x" * 101, cursor + "junk"):
+            ok, message = reg.execute("read_file", {"path": pointer.path, "cursor": invalid})
+            assert not ok and "cursor" in message
+        assert not reg.execute("read_file", {"path": another.path, "cursor": cursor})[0]
+        assert not reg.execute("read_file", {"path": pointer.path, "cursor": cursor, "offset": 2})[0]
+        (tmp_path / "source.txt").write_text("a\nb\nc", encoding="utf-8")
+        ok, source = reg.execute("read_file", {"path": "source.txt", "offset": 2, "limit": 1})
+        assert ok and '[SOURCE_CONTINUE path="source.txt" offset=3]' in source
+    assert reg.execute("read_file", {"path": "source.txt", "offset": 2, "limit": 1}) == (True, "b\n... (1 more lines)")
+
+
 def test_grep_does_not_follow_workspace_symlinks_outside(tmp_path: Path) -> None:
     root = tmp_path / "workspace"
     root.mkdir()

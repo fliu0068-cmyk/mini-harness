@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import glob as py_glob
+import json
 import os
 import re
 import signal
@@ -55,15 +56,74 @@ def register_builtin_tools(
     """
     root = workdir.resolve()
 
-    def read_file(path: str, limit: int | None = None, offset: int = 1) -> str:
+    def read_file(path: str, limit: int | None = None, offset: int = 1, char_offset: int = 0, cursor: str | None = None) -> str:
+        from bisect import bisect_right
+
         if isinstance(offset, bool) or not isinstance(offset, int) or offset < 1:
             raise ValueError("offset must be a positive integer (1-based)")
+        if isinstance(char_offset, bool) or not isinstance(char_offset, int) or char_offset < 0:
+            raise ValueError("char_offset must be a non-negative integer")
         target = _resolve_in_workspace(root, path)
-        lines = target.read_text(encoding="utf-8").splitlines()
-        lines = lines[offset - 1 :]
-        if limit is not None and limit < len(lines):
-            lines = lines[:limit] + [f"... ({len(lines) - limit} more lines)"]
-        return "\n".join(lines)
+        path_hash = sha256_hex(str(target))[:16]
+        if cursor is not None:
+            if offset != 1 or char_offset != 0:
+                raise ValueError("cursor cannot be combined with offset or char_offset")
+            if not isinstance(cursor, str) or len(cursor) > 100:
+                raise ValueError("invalid read_file cursor")
+            match = re.fullmatch(r"v1:([0-9a-f]{16}):([1-9][0-9]*):([0-9]+)", cursor)
+            if match is None or match.group(1) != path_hash:
+                raise ValueError("invalid read_file cursor or cursor path")
+            offset, char_offset = int(match.group(2)), int(match.group(3))
+        threshold, artifact_root = registry.current_read_page_policy()
+        is_artifact = artifact_root is not None and target.is_relative_to(artifact_root)
+        if is_artifact:
+            raw = target.read_bytes().decode("utf-8")
+            lines = raw.splitlines(keepends=True)
+        else:
+            # Preserve the previous normal-file and FullHistory output semantics.
+            lines = target.read_text(encoding="utf-8").splitlines()
+            raw = "\n".join(lines)
+        if offset > len(lines):
+            if char_offset:
+                raise ValueError("char_offset is invalid beyond EOF")
+            return ""
+        if char_offset > len(lines[offset - 1]):
+            raise ValueError("char_offset exceeds starting line length")
+        starts = []
+        position = 0
+        for line in lines:
+            starts.append(position)
+            position += len(line) if is_artifact else len(line) + 1
+        start = starts[offset - 1] + char_offset
+        remaining = lines[offset - 1 :]
+        selected = remaining[:limit] if limit is not None and limit < len(remaining) else remaining
+        end_line = offset - 1 + len(selected)
+        end = (starts[end_line] - (0 if is_artifact else 1)
+               if end_line < len(lines) and selected else (len(raw) if selected else start))
+        result = raw[start:end]
+        more_lines = len(remaining) - len(selected)
+        if more_lines:
+            result += f"\n... ({more_lines} more lines)"
+            if not is_artifact and threshold is not None:
+                result += f"\n[SOURCE_CONTINUE path={json.dumps(path, ensure_ascii=False)} offset={offset + len(selected)}]"
+        if not is_artifact:
+            threshold = None
+        if threshold is None or len(result) <= threshold:
+            return result
+        # Reserve room for the cursor; leave enough headroom under the artifact threshold.
+        body_limit = min(3000, threshold - 80)
+        if body_limit < 1:
+            raise ValueError("read_file artifact threshold is too small for a continuation cursor")
+        stop = min(start + body_limit, end)
+        if stop <= start:
+            raise ValueError("read_file artifact threshold is too small for a continuation cursor")
+        line_index = bisect_right(starts, stop) - 1
+        next_char = stop - starts[line_index]
+        next_cursor = f"v1:{path_hash}:{line_index + 1}:{next_char}"
+        page = raw[start:stop] + f"\n[CONTINUE cursor={next_cursor}]"
+        if len(page) > threshold:
+            raise ValueError("read_file artifact threshold is too small for a continuation cursor")
+        return page
 
     def glob_tool(pattern: str) -> str:
         matches = sorted(
@@ -210,13 +270,15 @@ def register_builtin_tools(
     registry.register(
         ToolSpec(
             name="read_file",
-            description="Read UTF-8 text within workspace; offset is the 1-based starting line, limit is the maximum line count.",
+            description="Read UTF-8 text within workspace; offset is a 1-based line, limit is the maximum line count. To follow CONTINUE, pass its cursor unchanged with the same path. Do not combine cursor with offset or char_offset.",
             input_schema={
                 "type": "object",
                 "properties": {
                     "path": {"type": "string"},
                     "limit": {"type": "integer"},
                     "offset": {"type": "integer", "minimum": 1, "description": "1-based starting line"},
+                    "char_offset": {"type": "integer", "minimum": 0, "description": "0-based character offset within starting line"},
+                    "cursor": {"type": "string", "description": "Opaque continuation cursor from a previous read_file result for this same path"},
                 },
                 "required": ["path"],
             },

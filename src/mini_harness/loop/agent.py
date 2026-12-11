@@ -8,7 +8,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-from mini_harness.context.compactor import ContextStrategy, FullHistoryStrategy
+from mini_harness.context.compactor import CacheStableStrategy, ContextStrategy, FullHistoryStrategy
 from mini_harness.hooks.manager import HookManager
 from mini_harness.loop.llm import LLMClient
 from mini_harness.storage.faults import FaultInjector
@@ -94,6 +94,19 @@ class AgentHarness:
         self.workdir = (workdir or Path(".")).resolve()
         self.model_name = model_name
         self.provider_name = provider_name
+
+    def _execute_tool(self, name: str, args: dict[str, Any]) -> tuple[bool, str]:
+        strategy = self.context_strategy
+        threshold = strategy.artifact_threshold_chars if isinstance(strategy, CacheStableStrategy) else None
+        artifact_root = strategy.artifact_store.base_dir.resolve() if isinstance(strategy, CacheStableStrategy) else None
+        with self.tools.read_page_policy(threshold, artifact_root):
+            return self.tools.execute(name, args)
+
+    @staticmethod
+    def _preserve_pagination_error(name: str, succeeded: bool, output: str) -> bool:
+        return not succeeded and name == "read_file" and output.startswith(
+            "Error: ValueError: read_file artifact threshold is too small for a continuation cursor"
+        )
 
     def _process_and_extract_artifact(
         self,
@@ -264,7 +277,7 @@ class AgentHarness:
             try:
                 if self.fault_injector is not None:
                     self.fault_injector.maybe_timeout("tool_timeout")
-                succeeded, raw_output = self.tools.execute(tc_req.name, tc_req.input)
+                succeeded, raw_output = self._execute_tool(tc_req.name, tc_req.input)
                 break
             except TimeoutError as exc:
                 if side_effect == "idempotent" and attempts_left > 0:
@@ -311,7 +324,7 @@ class AgentHarness:
                         return "waiting_human", ""
                     # not_applied -> safe single replay
                     self.store.tx5_mark_executing(call_id, probe_meta=probe_meta)
-                    succeeded, raw_output = self.tools.execute(tc_req.name, tc_req.input)
+                    succeeded, raw_output = self._execute_tool(tc_req.name, tc_req.input)
                     break
                 # unsafe timeout -> unknown + waiting_human (C3 / F9)
                 self.store.tx6_record_tool_result(
@@ -329,7 +342,8 @@ class AgentHarness:
             self.fault_injector.maybe_crash("after_tool_before_tx6")
 
         processed, apath, abytes, asha = self._process_and_extract_artifact(
-            session_id, call_id, tc_req.name, raw_output, blocked=False
+            session_id, call_id, tc_req.name, raw_output,
+            blocked=self._preserve_pagination_error(tc_req.name, succeeded, raw_output)
         )
         final_status = "succeeded" if succeeded else "failed"
         self.store.tx6_record_tool_result(
@@ -731,14 +745,14 @@ class AgentHarness:
                         )
                         continue
 
-                    succeeded, raw_output = self.tools.execute(call.name, call.input)
+                    succeeded, raw_output = self._execute_tool(call.name, call.input)
                     self.hooks.fire_post_tool(call, succeeded, raw_output)
                     processed = self.context_strategy.process_tool_result(
                         session_id=session_id,
                         call_id=call.id,
                         tool_name=call.name,
                         content=raw_output,
-                        blocked=False,
+                        blocked=self._preserve_pagination_error(call.name, succeeded, raw_output),
                     )
                     tool_results.append(
                         {

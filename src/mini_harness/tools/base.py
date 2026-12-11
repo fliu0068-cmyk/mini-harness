@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any, Callable, Literal
 
 from mini_harness.types import SideEffect
@@ -57,6 +59,20 @@ class ToolRegistry:
         self._handlers: dict[str, Callable[..., str]] = {}
         self._meta_builders: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {}
         self._probes: dict[str, Callable[[dict[str, Any], dict[str, Any]], ProbeResult]] = {}
+        self._read_page_policy: ContextVar[tuple[int | None, Any]] = ContextVar(
+            "read_page_policy", default=(None, None)
+        )
+
+    @contextmanager
+    def read_page_policy(self, max_chars: int | None, artifact_root: Any):
+        token = self._read_page_policy.set((max_chars, artifact_root))
+        try:
+            yield
+        finally:
+            self._read_page_policy.reset(token)
+
+    def current_read_page_policy(self) -> tuple[int | None, Any]:
+        return self._read_page_policy.get()
 
     def register(
         self,
