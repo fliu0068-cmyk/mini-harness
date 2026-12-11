@@ -167,8 +167,17 @@ class AgentHarness:
             if side_effect == "keyed-idempotent":
                 probe_res = self.tools.probe(tool_name, args, probe_meta)
                 if probe_res.status == "applied":
+                    # The original result was lost during the interruption.  Make
+                    # the probe's conclusion visible without claiming the task is
+                    # correct or reproducing potentially sensitive tool arguments.
+                    recovery_result = (
+                        f"{probe_res.detail}\n"
+                        "[Recovery: the tool's effect was verified as already applied; "
+                        "this tool call was not executed again during recovery. "
+                        "Verify the current state and task requirements before further changes.]"
+                    )
                     processed, apath, abytes, asha = self._process_and_extract_artifact(
-                        session_id, call_id, tool_name, probe_res.detail, blocked=False
+                        session_id, call_id, tool_name, recovery_result, blocked=False
                     )
                     self.store.tx6_record_tool_result(
                         session_id=session_id,
@@ -182,6 +191,11 @@ class AgentHarness:
                     )
                     return "succeeded", processed
                 if probe_res.status == "conflict":
+                    if tool_name == "write_file":
+                        # Keep the call unknown so resolve can record a human
+                        # decision; automatic continuation could overwrite edits.
+                        self.store.mark_waiting_human(session_id, turn_id, call_id=call_id, reason=probe_res.detail)
+                        return "waiting_human", ""
                     msg = f"Error: conflict during recovery probe: {probe_res.detail}"
                     self.store.tx6_record_tool_result(
                         session_id=session_id,
@@ -228,7 +242,10 @@ class AgentHarness:
             if self.fault_injector is not None:
                 self.fault_injector.maybe_crash("after_intent_before_exec")
 
-            return self._run_tool_with_tx5_tx6(session_id, turn_id, call_id, tc_req, side_effect, probe_meta)
+            # TX-3 metadata may precede earlier calls in the same turn. Capture
+            # write_file's before state immediately before TX-5 instead.
+            initial_meta = None if tool_name == "write_file" else probe_meta
+            return self._run_tool_with_tx5_tx6(session_id, turn_id, call_id, tc_req, side_effect, initial_meta)
 
         return "failed", f"Unexpected tool call status: {status}"
 
@@ -300,6 +317,9 @@ class AgentHarness:
                         )
                         return "succeeded", processed
                     if probe_res.status == "conflict":
+                        if tc_req.name == "write_file":
+                            self.store.mark_waiting_human(session_id, turn_id, call_id=call_id, reason=probe_res.detail)
+                            return "waiting_human", ""
                         msg = f"Error: timeout probe conflict: {probe_res.detail}"
                         self.store.tx6_record_tool_result(
                             session_id=session_id,
@@ -573,7 +593,7 @@ class AgentHarness:
                     tstatus, out_text = self._execute_persisted_call(session_id, turn_id, row)
                     if tstatus == "waiting_human":
                         blocked_on_human = True
-                        waiting_calls.append(row)
+                        waiting_calls.append(next(r for r in self.store.get_turn_tool_calls(turn_id) if r["call_id"] == row["call_id"]))
                         break
                     tool_results.append(
                         {
@@ -684,7 +704,7 @@ class AgentHarness:
                     tstatus, out_text = self._execute_persisted_call(session_id, turn_id, row)
                     if tstatus == "waiting_human":
                         blocked_on_human = True
-                        waiting_calls.append(row)
+                        waiting_calls.append(next(r for r in self.store.get_turn_tool_calls(turn_id) if r["call_id"] == row["call_id"]))
                         break
                     tool_results.append(
                         {

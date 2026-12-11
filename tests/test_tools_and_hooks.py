@@ -67,6 +67,27 @@ def test_builtin_tools_crud_and_sorted_schema(tmp_path: Path) -> None:
     assert ok and out == "ok_from_bash"
 
 
+def test_read_file_pagination_and_workspace_boundary(tmp_path: Path) -> None:
+    reg = ToolRegistry()
+    register_builtin_tools(reg, tmp_path)
+    (tmp_path / "long.txt").write_text("\n".join(f"行 {i}" for i in range(1, 1501)), encoding="utf-8")
+    ok, result = reg.execute("read_file", {"path": "long.txt", "offset": 1499, "limit": 2})
+    assert ok and result == "行 1499\n行 1500"
+    assert reg.execute("read_file", {"path": "long.txt", "offset": 1501}) == (True, "")
+    assert reg.execute("read_file", {"path": "long.txt", "limit": 1}) == (True, "行 1\n... (1499 more lines)")
+    for offset in (0, -1, True, "2"):
+        ok, message = reg.execute("read_file", {"path": "long.txt", "offset": offset})
+        assert not ok and "offset" in message
+    outside = tmp_path.parent / f"{tmp_path.name}-outside.txt"
+    outside.write_text("secret", encoding="utf-8")
+    (tmp_path / "link.txt").symlink_to(outside)
+    for path in (str(outside), "link.txt"):
+        ok, message = reg.execute("read_file", {"path": path, "offset": 1})
+        assert not ok and "escapes workspace" in message
+    schema = next(s for s in reg.llm_schemas() if s["name"] == "read_file")
+    assert schema["input_schema"]["properties"]["offset"]["minimum"] == 1
+
+
 def test_permission_hook_blocks_escape_and_deny_list(tmp_path: Path) -> None:
     hooks = HookManager()
     hooks.on_pre_tool(make_workspace_permission_hook(tmp_path))

@@ -232,6 +232,116 @@ def test_f5_crash_after_write_before_tx6_probes_applied_with_zero_duplicate_writ
     assert summary.status == "completed"
     assert exec_count == 1  # PROVEN: 0 duplicate writes!
     assert (tmp_path / "f5.txt").read_text(encoding="utf-8") == "atomic_f5"
+    # The next model call receives the recovered result paired with the
+    # original tool_use, not a new tool call or an unsupported success claim.
+    requests = llm2.recorded_requests
+    assert len(requests) == 1
+    results = [block for msg in requests[0].messages if isinstance(msg.get("content"), list)
+               for block in msg["content"] if block.get("type") == "tool_result"]
+    recovered = next(block for block in results if block["tool_use_id"] == "tu_f5")
+    assert "effect was verified as already applied" in recovered["content"]
+    assert "not executed again during recovery" in recovered["content"]
+    assert "Verify the current state and task requirements" in recovered["content"]
+
+
+@pytest.mark.parametrize("fault", ["during_tool_exec", "after_tool_before_tx6"])
+@pytest.mark.parametrize("before,external", [("original", "changed"), ("original", None), (None, "created")])
+def test_write_recovery_does_not_overwrite_external_changes(tmp_path: Path, before: str | None, external: str | None, fault: str) -> None:
+    _, store, reg, hooks = _make_env(tmp_path)
+    target = tmp_path / "conflict.txt"
+    if before is not None:
+        target.write_text(before, encoding="utf-8")
+    fi = FaultInjector()
+    fi.arm(fault, 1)
+    request = ToolCallRequest(id="tu_write_conflict", name="write_file", input={"path": "conflict.txt", "content": "agent"})
+    h1 = AgentHarness(llm=MockLLMClient([ScriptedTurn(tool_calls=[request])]), tools=reg, hooks=hooks, store=store, fault_injector=fi, workdir=tmp_path)
+    with pytest.raises(SimulatedCrashError):
+        h1.run("Write the file", session_id="write_conflict")
+    if external is None:
+        target.unlink()
+    else:
+        target.write_text(external, encoding="utf-8")
+    llm2 = MockLLMClient([ScriptedTurn(text="Should wait")])
+    result = AgentHarness(llm=llm2, tools=reg, hooks=hooks, store=store, workdir=tmp_path).resume("write_conflict")
+    assert result.status == "waiting_human"
+    assert not llm2.recorded_requests
+    assert (target.read_text(encoding="utf-8") if target.exists() else None) == external
+    assert result.waiting_calls[0]["call_id"]
+    assert result.waiting_calls[0]["status"] == "unknown"
+    assert "human review required" in result.waiting_calls[0]["error_text"]
+
+
+@pytest.mark.parametrize("before", [None, "", "original"])
+def test_write_recovery_replays_when_prior_state_unchanged(tmp_path: Path, before: str | None) -> None:
+    _, store, reg, hooks = _make_env(tmp_path)
+    target = tmp_path / "safe.txt"
+    if before is not None:
+        target.write_text(before, encoding="utf-8")
+    fi = FaultInjector()
+    fi.arm("during_tool_exec", 1)
+    request = ToolCallRequest(id="tu_safe", name="write_file", input={"path": "safe.txt", "content": "agent"})
+    with pytest.raises(SimulatedCrashError):
+        AgentHarness(llm=MockLLMClient([ScriptedTurn(tool_calls=[request])]), tools=reg, hooks=hooks, store=store, fault_injector=fi, workdir=tmp_path).run("Write", session_id="safe")
+    result = AgentHarness(llm=MockLLMClient([ScriptedTurn(text="done")]), tools=reg, hooks=hooks, store=store, workdir=tmp_path).resume("safe")
+    assert result.status == "completed"
+    assert target.read_text(encoding="utf-8") == "agent"
+
+
+def test_write_snapshot_is_taken_after_earlier_call_in_same_turn(tmp_path: Path) -> None:
+    _, store, reg, hooks = _make_env(tmp_path)
+    class SecondWriteCrash:
+        def __init__(self): self.count = 0
+        def maybe_crash(self, point):
+            if point == "during_tool_exec":
+                self.count += 1
+                if self.count == 2: raise SimulatedCrashError("second write")
+        def maybe_timeout(self, point): pass
+    calls = [ToolCallRequest(id=f"tu_{i}", name="write_file", input={"path": "same.txt", "content": value}) for i, value in enumerate(["first", "second"])]
+    with pytest.raises(SimulatedCrashError):
+        AgentHarness(llm=MockLLMClient([ScriptedTurn(tool_calls=calls)]), tools=reg, hooks=hooks, store=store, fault_injector=SecondWriteCrash(), workdir=tmp_path).run("Write", session_id="batch")
+    assert (tmp_path / "same.txt").read_text(encoding="utf-8") == "first"
+    result = AgentHarness(llm=MockLLMClient([ScriptedTurn(text="done")]), tools=reg, hooks=hooks, store=store, workdir=tmp_path).resume("batch")
+    assert result.status == "completed"
+    assert (tmp_path / "same.txt").read_text(encoding="utf-8") == "second"
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_write_recovery_missing_prior_snapshot_requires_human(tmp_path: Path, legacy: bool) -> None:
+    _, store, reg, hooks = _make_env(tmp_path)
+    target = tmp_path / "legacy.txt"
+    target.write_text("before", encoding="utf-8")
+    fi = FaultInjector()
+    fi.arm("during_tool_exec", 1)
+    request = ToolCallRequest(id="tu_legacy", name="write_file", input={"path": "legacy.txt", "content": "agent"})
+    h1 = AgentHarness(llm=MockLLMClient([ScriptedTurn(tool_calls=[request])]), tools=reg, hooks=hooks, store=store, fault_injector=fi, workdir=tmp_path)
+    with pytest.raises(SimulatedCrashError):
+        h1.run("Write", session_id="legacy")
+    if legacy:
+        import sqlite3
+        with sqlite3.connect(tmp_path / "harness.db") as conn:
+            conn.execute("UPDATE tool_calls SET probe_meta_json = ? WHERE tool_use_id = ?", ('{"expected_sha256":"legacy"}', "tu_legacy"))
+    else:
+        target.write_bytes(b"\xff")
+    result = AgentHarness(llm=MockLLMClient([]), tools=reg, hooks=hooks, store=store, workdir=tmp_path).resume("legacy")
+    assert result.status == "waiting_human"
+    assert target.read_bytes() == (b"before" if legacy else b"\xff")
+
+
+def test_cli_shows_write_recovery_conflict_reason(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    db_path, store, reg, hooks = _make_env(tmp_path)
+    target = tmp_path / "conflict_cli.txt"
+    target.write_text("before", encoding="utf-8")
+    fi = FaultInjector()
+    fi.arm("during_tool_exec", 1)
+    request = ToolCallRequest(id="tu_cli", name="write_file", input={"path": "conflict_cli.txt", "content": "agent"})
+    with pytest.raises(SimulatedCrashError):
+        AgentHarness(llm=MockLLMClient([ScriptedTurn(tool_calls=[request])]), tools=reg, hooks=hooks, store=store, fault_injector=fi, workdir=tmp_path).run("Write", session_id="cli_conflict")
+    target.write_text("external", encoding="utf-8")
+    assert cli_main(["resume", "cli_conflict", "--db", str(db_path), "--mock"]) == 3
+    error = capsys.readouterr().err
+    assert "status=unknown" in error
+    assert "human review required" in error
+    assert target.read_text(encoding="utf-8") == "external"
 
 
 def test_f6_crash_during_tx7_checkpoint_rolls_back_and_recovers(tmp_path: Path) -> None:

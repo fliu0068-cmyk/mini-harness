@@ -55,9 +55,12 @@ def register_builtin_tools(
     """
     root = workdir.resolve()
 
-    def read_file(path: str, limit: int | None = None) -> str:
+    def read_file(path: str, limit: int | None = None, offset: int = 1) -> str:
+        if isinstance(offset, bool) or not isinstance(offset, int) or offset < 1:
+            raise ValueError("offset must be a positive integer (1-based)")
         target = _resolve_in_workspace(root, path)
         lines = target.read_text(encoding="utf-8").splitlines()
+        lines = lines[offset - 1 :]
         if limit is not None and limit < len(lines):
             lines = lines[:limit] + [f"... ({len(lines) - limit} more lines)"]
         return "\n".join(lines)
@@ -106,18 +109,33 @@ def register_builtin_tools(
         return f"Wrote {len(content)} chars to {path}"
 
     def prepare_write_probe_meta(args: dict[str, Any]) -> dict[str, Any]:
-        return {"expected_sha256": sha256_hex(str(args.get("content", "")))}
+        target = _resolve_in_workspace(root, str(args.get("path", "")))
+        before_exists = target.exists()
+        return {
+            "expected_sha256": sha256_hex(str(args.get("content", ""))),
+            "before_exists": before_exists,
+            "before_sha256": sha256_hex(target.read_text(encoding="utf-8")) if before_exists else None,
+        }
 
     def probe_write_file(args: dict[str, Any], meta: dict[str, Any]) -> ProbeResult:
         rel_path = str(args.get("path", ""))
         expected = meta.get("expected_sha256") or sha256_hex(str(args.get("content", "")))
         target = _resolve_in_workspace(root, rel_path)
-        if not target.exists():
-            return ProbeResult("not_applied", f"{rel_path} does not exist yet")
-        actual = sha256_hex(target.read_text(encoding="utf-8"))
-        if actual == expected:
+        exists = target.exists()
+        try:
+            actual = sha256_hex(target.read_text(encoding="utf-8")) if exists else None
+        except (OSError, UnicodeError):
+            return ProbeResult("conflict", f"{rel_path} could not be inspected during recovery")
+        if exists and actual == expected:
             return ProbeResult("applied", f"Wrote {len(str(args.get('content', '')))} chars to {rel_path}")
-        return ProbeResult("not_applied", f"{rel_path} hash differs from expected")
+        if "before_exists" not in meta:
+            return ProbeResult("conflict", f"{rel_path} has no prior snapshot; human review required")
+        before_exists = meta["before_exists"]
+        if before_exists is False and not exists:
+            return ProbeResult("not_applied", f"{rel_path} remains absent")
+        if before_exists is True and exists and meta.get("before_sha256") == actual:
+            return ProbeResult("not_applied", f"{rel_path} still matches the prior snapshot")
+        return ProbeResult("conflict", f"{rel_path} changed since the prior snapshot; human review required")
 
     def edit_file(path: str, old_text: str, new_text: str) -> str:
         target = _resolve_in_workspace(root, path)
@@ -187,12 +205,13 @@ def register_builtin_tools(
     registry.register(
         ToolSpec(
             name="read_file",
-            description="Read UTF-8 text file contents within workspace.",
+            description="Read UTF-8 text within workspace; offset is the 1-based starting line, limit is the maximum line count.",
             input_schema={
                 "type": "object",
                 "properties": {
                     "path": {"type": "string"},
                     "limit": {"type": "integer"},
+                    "offset": {"type": "integer", "minimum": 1, "description": "1-based starting line"},
                 },
                 "required": ["path"],
             },
