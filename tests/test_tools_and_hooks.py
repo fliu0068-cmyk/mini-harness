@@ -88,6 +88,29 @@ def test_read_file_pagination_and_workspace_boundary(tmp_path: Path) -> None:
     assert schema["input_schema"]["properties"]["offset"]["minimum"] == 1
 
 
+def test_grep_does_not_follow_workspace_symlinks_outside(tmp_path: Path) -> None:
+    root = tmp_path / "workspace"
+    root.mkdir()
+    outside = tmp_path / "outside.txt"
+    outside.write_text("SYNTHETIC_SECRET_948\n", encoding="utf-8")
+    (root / "outside-link.txt").symlink_to(outside)
+    (root / "inside.txt").write_text("SYNTHETIC_SECRET_948 inside\n", encoding="utf-8")
+    (root / "inside-link.txt").symlink_to(root / "inside.txt")
+    outside_dir = tmp_path / "outside-dir"
+    outside_dir.mkdir()
+    (outside_dir / "secret.txt").write_text("SYNTHETIC_SECRET_948\n", encoding="utf-8")
+    (root / "external-dir").symlink_to(outside_dir, target_is_directory=True)
+    reg = ToolRegistry()
+    register_builtin_tools(reg, root)
+    for path in (".", str(root)):
+        ok, output = reg.execute("grep", {"pattern": "SYNTHETIC_SECRET_948", "path": path})
+        assert ok and "inside.txt:1:" in output
+        assert "outside-link.txt" not in output and "external-dir" not in output
+    for path in ("outside-link.txt", "external-dir", str(outside)):
+        ok, output = reg.execute("grep", {"pattern": "SYNTHETIC_SECRET_948", "path": path})
+        assert not ok and "escapes workspace" in output
+
+
 def test_permission_hook_blocks_escape_and_deny_list(tmp_path: Path) -> None:
     hooks = HookManager()
     hooks.on_pre_tool(make_workspace_permission_hook(tmp_path))

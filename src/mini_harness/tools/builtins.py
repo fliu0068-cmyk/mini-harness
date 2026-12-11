@@ -85,6 +85,9 @@ def register_builtin_tools(
         hits: list[str] = []
         for file_path in files:
             try:
+                # A child may be a symlink even when the search root is safe.
+                if not file_path.resolve().is_relative_to(root):
+                    continue
                 text = file_path.read_text(encoding="utf-8")
             except (UnicodeDecodeError, OSError):
                 continue

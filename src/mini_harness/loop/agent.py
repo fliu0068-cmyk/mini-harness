@@ -243,8 +243,9 @@ class AgentHarness:
                 self.fault_injector.maybe_crash("after_intent_before_exec")
 
             # TX-3 metadata may precede earlier calls in the same turn. Capture
-            # write_file's before state immediately before TX-5 instead.
-            initial_meta = None if tool_name == "write_file" else probe_meta
+            # file tool state immediately before TX-5 instead; unknown calls
+            # above must retain their previously persisted execution snapshot.
+            initial_meta = None if tool_name in {"write_file", "edit_file"} else probe_meta
             return self._run_tool_with_tx5_tx6(session_id, turn_id, call_id, tc_req, side_effect, initial_meta)
 
         return "failed", f"Unexpected tool call status: {status}"

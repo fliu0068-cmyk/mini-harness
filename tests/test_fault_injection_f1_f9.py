@@ -287,6 +287,65 @@ def test_write_recovery_replays_when_prior_state_unchanged(tmp_path: Path, befor
     assert target.read_text(encoding="utf-8") == "agent"
 
 
+@pytest.mark.parametrize("preexisting", [False, True])
+@pytest.mark.parametrize("crash_point", ["during_tool_exec", "after_tool_before_tx6"])
+def test_edit_snapshot_tracks_prior_write_in_same_turn(tmp_path: Path, preexisting: bool, crash_point: str) -> None:
+    _, store, reg, hooks = _make_env(tmp_path)
+    target = tmp_path / "batch.txt"
+    if preexisting:
+        target.write_text("original", encoding="utf-8")
+
+    class SecondCallCrash:
+        def __init__(self): self.count = 0
+        def maybe_crash(self, point):
+            if point == crash_point:
+                self.count += 1
+                if self.count == 2: raise SimulatedCrashError("second call")
+        def maybe_timeout(self, point): pass
+
+    calls = [
+        ToolCallRequest(id="first", name="write_file", input={"path": "batch.txt", "content": "intermediate"}),
+        ToolCallRequest(id="second", name="edit_file", input={"path": "batch.txt", "old_text": "intermediate", "new_text": "final"}),
+    ]
+    with pytest.raises(SimulatedCrashError):
+        AgentHarness(llm=MockLLMClient([ScriptedTurn(tool_calls=calls)]), tools=reg, hooks=hooks, store=store, fault_injector=SecondCallCrash(), workdir=tmp_path).run("Update", session_id="batch_edit")
+    llm = MockLLMClient([ScriptedTurn(text="done")])
+    result = AgentHarness(llm=llm, tools=reg, hooks=hooks, store=store, workdir=tmp_path).resume("batch_edit")
+    assert result.status == "completed"
+    assert target.read_text(encoding="utf-8") == "final"
+    row = next(r for r in store.get_session_tool_calls("batch_edit") if r["tool_use_id"] == "second")
+    assert row["status"] == "succeeded"
+    assert row["attempt_count"] == (1 if crash_point == "after_tool_before_tx6" else 2)
+
+
+def test_edit_recovery_keeps_external_change_after_batched_write(tmp_path: Path) -> None:
+    _, store, reg, hooks = _make_env(tmp_path)
+    target = tmp_path / "batch.txt"
+    target.write_text("original", encoding="utf-8")
+
+    class SecondCallCrash:
+        def __init__(self): self.count = 0
+        def maybe_crash(self, point):
+            if point == "after_tool_before_tx6":
+                self.count += 1
+                if self.count == 2: raise SimulatedCrashError("second call")
+        def maybe_timeout(self, point): pass
+
+    calls = [
+        ToolCallRequest(id="first", name="write_file", input={"path": "batch.txt", "content": "intermediate"}),
+        ToolCallRequest(id="second", name="edit_file", input={"path": "batch.txt", "old_text": "intermediate", "new_text": "final"}),
+    ]
+    with pytest.raises(SimulatedCrashError):
+        AgentHarness(llm=MockLLMClient([ScriptedTurn(tool_calls=calls)]), tools=reg, hooks=hooks, store=store, fault_injector=SecondCallCrash(), workdir=tmp_path).run("Update", session_id="batch_conflict")
+    target.write_text("external", encoding="utf-8")
+    AgentHarness(llm=MockLLMClient([ScriptedTurn(text="done")]), tools=reg, hooks=hooks, store=store, workdir=tmp_path).resume("batch_conflict")
+    row = next(r for r in store.get_session_tool_calls("batch_conflict") if r["tool_use_id"] == "second")
+    assert row["status"] == "failed"
+    assert "conflict" in row["result_text"].lower()
+    assert row["attempt_count"] == 1
+    assert target.read_text(encoding="utf-8") == "external"
+
+
 def test_write_snapshot_is_taken_after_earlier_call_in_same_turn(tmp_path: Path) -> None:
     _, store, reg, hooks = _make_env(tmp_path)
     class SecondWriteCrash:
