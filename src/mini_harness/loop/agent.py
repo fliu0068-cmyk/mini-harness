@@ -519,6 +519,8 @@ class AgentHarness:
         resume_turn: dict[str, Any] | None,
         resume_info: ResumeInfo | None,
     ) -> RunSummary:
+        if isinstance(self.context_strategy, CacheStableStrategy):
+            self.context_strategy.reset_session()
         prev_core_hash: str | None = None
         prev_full_hash: str | None = None
         metrics_list: list[TurnMetrics] = []
@@ -593,6 +595,12 @@ class AgentHarness:
                         blocked_on_human = True
                         waiting_calls.append(next(r for r in self.store.get_turn_tool_calls(turn_id) if r["call_id"] == row["call_id"]))
                         break
+                    if isinstance(self.context_strategy, CacheStableStrategy):
+                        target = json.loads(row["args_json"]).get("path")
+                        self.context_strategy.record_recovery(
+                            row["call_id"], row["tool_name"], tstatus,
+                            target=target if isinstance(target, str) else None,
+                        )
                     tool_results.append(
                         {
                             "type": "tool_result",
