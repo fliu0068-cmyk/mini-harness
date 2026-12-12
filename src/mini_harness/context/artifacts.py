@@ -30,7 +30,9 @@ class ArtifactStore:
         self.base_dir = base_dir
         self.preview_chars = preview_chars
 
-    def externalize(self, session_id: str, call_id: str, content: str) -> ArtifactPointer:
+    def externalize(
+        self, session_id: str, call_id: str, content: str, *, head_tail: bool = False
+    ) -> ArtifactPointer:
         raw_bytes = content.encode("utf-8")
         digest = hashlib.sha256(raw_bytes).hexdigest()
         session_dir = self.base_dir / session_id
@@ -44,7 +46,13 @@ class ArtifactStore:
 
         preview = content[: self.preview_chars]
         if len(content) > self.preview_chars:
-            preview += "... [truncated]"
+            if head_tail and self.preview_chars >= 3:
+                # Keep the same character budget while exposing command summaries.
+                head = self.preview_chars // 3
+                tail = self.preview_chars - head
+                preview = content[:head] + "\n[... cut ...]\n" + content[-tail:]
+            else:
+                preview += "... [truncated]"
 
         return ArtifactPointer(
             path=str(target),

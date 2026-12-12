@@ -658,3 +658,57 @@ def test_summary_lines_capped_on_long_runs(tmp_path: Path) -> None:
     assert "step_marker_00" in text  # earliest anchor preserved
     assert "step_marker_24" in text  # newest step preserved
     assert "[Merged " in text
+
+
+@pytest.mark.parametrize(("outcome", "expected"), [
+    ("applied", "succeeded"), ("not_applied", "failed"), ("conflict", "unknown"),
+    ("probe_error", "unknown"), ("crash", "failed"),
+])
+def test_keyed_second_attempt_always_probes_before_stopping(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str, expected: str,
+) -> None:
+    db, store, registry, hooks = _make_env(tmp_path)
+    target = tmp_path / "target.txt"
+    target.write_text("before")
+    execute, probe = registry.execute, registry.probe
+    attempts = probes = 0
+
+    def interrupted(name, args):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 2:
+            if outcome == "applied":
+                assert execute(name, args)[0]
+            elif outcome == "conflict":
+                target.write_text("external")
+            elif outcome == "crash":
+                raise SimulatedCrashError("lost second attempt")
+        raise TimeoutError("unknown write outcome")
+
+    def check(name, args, meta):
+        nonlocal probes
+        probes += 1
+        if outcome == "probe_error" and probes == 2:
+            raise OSError("cannot inspect target")
+        return probe(name, args, meta)
+
+    monkeypatch.setattr(registry, "execute", interrupted)
+    monkeypatch.setattr(registry, "probe", check)
+    req = ToolCallRequest(id="write", name="write_file", input={"path": target.name, "content": "after"})
+    harness = AgentHarness(llm=MockLLMClient([ScriptedTurn(tool_calls=[req]), ScriptedTurn(text="done")]),
+                           tools=registry, hooks=hooks, store=store, workdir=tmp_path)
+    if outcome == "crash":
+        with pytest.raises(SimulatedCrashError):
+            harness.run("write", session_id="retry")
+        store = SQLiteStore(db)
+        result = AgentHarness(llm=MockLLMClient([ScriptedTurn(text="done")]), tools=registry,
+                              hooks=hooks, store=store, workdir=tmp_path).resume("retry")
+    else:
+        result = harness.run("write", session_id="retry")
+    row, = store.get_session_tool_calls("retry")
+    assert row["status"] == expected
+    assert row["attempt_count"] == attempts == probes == 2
+    if outcome == "applied":
+        assert "2 attempts recorded" in row["result_text"]
+    assert target.read_text() == {"applied": "after", "conflict": "external"}.get(outcome, "before")
+    assert result.status == ("waiting_human" if expected == "unknown" else "completed")
