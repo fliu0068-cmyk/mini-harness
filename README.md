@@ -1,10 +1,13 @@
 # mini-harness
 
-一个用 Python 写的命令行 Coding Agent。它调用模型 API 来决定读什么、改什么、跑什么测试，本地程序负责执行工具、管理输出和保存进度。
+用 Python 写的命令行 Coding Agent。模型决定下一步做什么，mini-harness 在本地读写文件、执行命令并保存进度。
 
-## 先跑起来
+- **中断恢复**　SQLite 记录每次工具调用。中断后先核对文件，已生效的写入不会重复执行。遇到冲突或无法确认结果时，暂停等待人工处理。
+- **日志处理**　命令失败时，如果日志长度适中、上下文预算充足，就直接给模型看全文。更长的输出保存到本地，模型可以按关键词搜索或分页读取。
 
-需要 Python 3.11 或更高版本。在仓库根目录运行：
+## 快速开始
+
+需要 Python 3.11 或更高版本。演示使用模拟模型，无需 API 密钥。
 
 ```bash
 python3 -m venv .venv
@@ -12,23 +15,20 @@ python3 -m venv .venv
 .venv/bin/python scripts/demo.py
 ```
 
-演示使用 Mock 模型，无需 API 密钥。用真实模型时，在本地 `.env` 填写 `ANTHROPIC_API_KEY`。如果用 DeepSeek 这类兼容接口，再设置 `ANTHROPIC_BASE_URL`。把命令里的 `<模型 ID>` 换成实际模型名：
+使用真实模型时，在本地 `.env` 设置 `ANTHROPIC_API_KEY`。使用 DeepSeek 等兼容接口时，另设 `ANTHROPIC_BASE_URL`。
 
 ```bash
 .venv/bin/mini-harness run "看看这个项目怎么运行测试" \
   --model "<模型 ID>" --strategy cache-stable --db session.db --session-id demo
 
-# 进程中断后，用同一个数据库和会话 ID 继续
+# 中断后继续同一会话
 .venv/bin/mini-harness resume demo --db session.db
 ```
 
-## 做了什么
+## 实验记录
 
-- **中断后继续执行。** 用 SQLite 保存会话和工具状态。如果文件已写入但结果还没落账，恢复时先检查文件。确认写入已生效就补记结果，状态有冲突或无法确认时交给人判断。
-- **大工具输出可以接着读。** 较长的日志可以保存到本地文件，模型用游标逐页读取。指定范围读源码时也可以直接拿到一页，少一次先存文件再读的往返。
+在 3 份 pytest 失败日志的两轮对照中，DeepSeek 都找到了全部失败用例及对应报错。相比只看首尾预览，按预算展示全文让请求总数从 23 次降至 6 次。
 
-在一次公开 pytest 修复任务中，文件写入后强制结束了进程。恢复后，原编辑没有自动重放，Agent 继续运行了 8 轮并通过两个固定回归测试。同一文件快照上的冷启动对照在 10 轮内未通过。这是一次单案例实验。见[实验记录](docs/17-recovery-conflict-and-paging.md)。
-
-[工具与恢复行为](docs/03-tool-contract.md) · [压缩与性能测试](docs/10-benchmark-report.md) · [开发档案](https://github.com/fliu0068-cmyk/mini-harness-docs)
+[日志诊断对照](docs/20-command-output-budget.md) · [中断恢复测试](docs/18-recovery-evidence.md) · [开发档案](https://github.com/fliu0068-cmyk/mini-harness-docs)
 
 本仓库暂未提供开源许可证。
