@@ -234,7 +234,7 @@ class CacheStableStrategy:
         # Never hide or truncate permission denial results.
         if blocked or len(content) <= self.artifact_threshold_chars:
             return content
-        ptr = self.artifact_store.externalize(session_id, call_id, content)
+        ptr = self.artifact_store.externalize(session_id, call_id, content, head_tail=tool_name == "bash")
         self.stats.externalized_count += 1
         self.stats.artifacts.append(ptr)
         return ptr.format_pointer()
