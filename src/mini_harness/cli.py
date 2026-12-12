@@ -296,7 +296,7 @@ def main(argv: list[str] | None = None) -> int:
             for wc in summary.waiting_calls:
                 print(
                     f"waiting_human | call_id={wc['call_id']} | tool={wc['tool_name']} | "
-                    f"status={wc['status']} | hint=mini-harness resolve {summary.session_id} {wc['call_id']} --as succeeded|failed|--retry",
+                    f"status={wc['status']} | reason={wc.get('error_text') or wc.get('result_text') or 'human decision required'} | hint=mini-harness resolve {summary.session_id} {wc['call_id']} --as succeeded|failed|--retry",
                     file=sys.stderr,
                 )
             return 3
@@ -357,7 +357,7 @@ def main(argv: list[str] | None = None) -> int:
             for wc in summary.waiting_calls:
                 print(
                     f"waiting_human | call_id={wc['call_id']} | tool={wc['tool_name']} | "
-                    f"status={wc['status']} | hint=mini-harness resolve {summary.session_id} {wc['call_id']} --as succeeded|failed|--retry",
+                    f"status={wc['status']} | reason={wc.get('error_text') or wc.get('result_text') or 'human decision required'} | hint=mini-harness resolve {summary.session_id} {wc['call_id']} --as succeeded|failed|--retry",
                     file=sys.stderr,
                 )
             return 3

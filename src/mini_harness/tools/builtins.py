@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import glob as py_glob
+import json
 import os
 import re
 import signal
@@ -55,12 +56,97 @@ def register_builtin_tools(
     """
     root = workdir.resolve()
 
-    def read_file(path: str, limit: int | None = None) -> str:
+    def read_file(path: str, limit: int | None = None, offset: int = 1, char_offset: int = 0, cursor: str | None = None) -> str:
+        from bisect import bisect_right
+
+        if isinstance(offset, bool) or not isinstance(offset, int) or offset < 1:
+            raise ValueError("offset must be a positive integer (1-based)")
+        if isinstance(char_offset, bool) or not isinstance(char_offset, int) or char_offset < 0:
+            raise ValueError("char_offset must be a non-negative integer")
         target = _resolve_in_workspace(root, path)
-        lines = target.read_text(encoding="utf-8").splitlines()
-        if limit is not None and limit < len(lines):
-            lines = lines[:limit] + [f"... ({len(lines) - limit} more lines)"]
-        return "\n".join(lines)
+        path_hash = sha256_hex(str(target))[:16]
+        source_end = None
+        if cursor is not None:
+            if offset != 1 or char_offset != 0:
+                raise ValueError("cursor cannot be combined with offset or char_offset")
+            if not isinstance(cursor, str) or len(cursor) > 100:
+                raise ValueError("invalid read_file cursor")
+            match = re.fullmatch(r"v([12]):([0-9a-f]{16}):([1-9][0-9]*):([0-9]+)(?::([1-9][0-9]*))?", cursor)
+            if match is None or match.group(2) != path_hash or (match.group(1) == '1') != (match.group(5) is None):
+                raise ValueError("invalid read_file cursor or cursor path")
+            offset, char_offset = int(match.group(3)), int(match.group(4))
+            if match.group(1) == '2':
+                if limit is not None:
+                    raise ValueError("source cursor cannot be combined with limit")
+                source_end = int(match.group(5))
+                if offset > source_end:
+                    raise ValueError("invalid source cursor range")
+        threshold, artifact_root = registry.current_read_page_policy()
+        is_artifact = artifact_root is not None and target.is_relative_to(artifact_root)
+        if cursor is not None and ((source_end is None) != is_artifact):
+            raise ValueError("cursor does not match read_file pagination mode")
+        if is_artifact:
+            raw = target.read_bytes().decode("utf-8")
+            lines = raw.splitlines(keepends=True)
+        else:
+            # Preserve the previous normal-file and FullHistory output semantics.
+            lines = target.read_text(encoding="utf-8").splitlines()
+            raw = "\n".join(lines)
+        if offset > len(lines):
+            if char_offset:
+                raise ValueError("char_offset is invalid beyond EOF")
+            return ""
+        if char_offset > len(lines[offset - 1]):
+            raise ValueError("char_offset exceeds starting line length")
+        if source_end is not None and source_end > len(lines):
+            raise ValueError("source cursor range exceeds file length")
+        starts = []
+        position = 0
+        for line in lines:
+            starts.append(position)
+            position += len(line) if is_artifact else len(line) + 1
+        start = starts[offset - 1] + char_offset
+        remaining = lines[offset - 1 :]
+        if source_end is not None:
+            selected = remaining[:max(0, source_end - offset + 1)]
+        else:
+            selected = remaining[:limit] if limit is not None and limit < len(remaining) else remaining
+        end_line = offset - 1 + len(selected)
+        end = (starts[end_line] - (0 if is_artifact else 1)
+               if end_line < len(lines) and selected else (len(raw) if selected else start))
+        result = raw[start:end]
+        more_lines = len(remaining) - len(selected)
+        source_paged = not is_artifact and threshold is not None and (limit is not None and limit > 0 or source_end is not None)
+        if more_lines:
+            if not source_paged:
+                result += f"\n... ({more_lines} more lines)"
+            if not is_artifact and threshold is not None:
+                footer = f"\n[SOURCE_CONTINUE path={json.dumps(path, ensure_ascii=False)} offset={offset + len(selected)}]"
+                if source_paged and len(footer) > threshold:
+                    raise ValueError("read_file artifact threshold is too small for a continuation cursor")
+                result += footer
+        if not is_artifact and not source_paged:
+            threshold = None
+        if threshold is None or len(result) <= threshold:
+            return result
+        # Reserve room for the cursor; leave enough headroom under the artifact threshold.
+        body_limit = min(3000, threshold - 120)
+        if body_limit < 1:
+            raise ValueError("read_file artifact threshold is too small for a continuation cursor")
+        stop = min(start + body_limit, end)
+        if stop <= start:
+            raise ValueError("read_file artifact threshold is too small for a continuation cursor")
+        line_index = bisect_right(starts, stop) - 1
+        next_char = stop - starts[line_index]
+        if source_paged:
+            range_end = source_end if source_end is not None else end_line
+            next_cursor = f"v2:{path_hash}:{line_index + 1}:{next_char}:{range_end}"
+        else:
+            next_cursor = f"v1:{path_hash}:{line_index + 1}:{next_char}"
+        page = raw[start:stop] + f"\n[CONTINUE cursor={next_cursor}]"
+        if len(page) > threshold:
+            raise ValueError("read_file artifact threshold is too small for a continuation cursor")
+        return page
 
     def glob_tool(pattern: str) -> str:
         matches = sorted(
@@ -82,6 +168,9 @@ def register_builtin_tools(
         hits: list[str] = []
         for file_path in files:
             try:
+                # A child may be a symlink even when the search root is safe.
+                if not file_path.resolve().is_relative_to(root):
+                    continue
                 text = file_path.read_text(encoding="utf-8")
             except (UnicodeDecodeError, OSError):
                 continue
@@ -106,18 +195,33 @@ def register_builtin_tools(
         return f"Wrote {len(content)} chars to {path}"
 
     def prepare_write_probe_meta(args: dict[str, Any]) -> dict[str, Any]:
-        return {"expected_sha256": sha256_hex(str(args.get("content", "")))}
+        target = _resolve_in_workspace(root, str(args.get("path", "")))
+        before_exists = target.exists()
+        return {
+            "expected_sha256": sha256_hex(str(args.get("content", ""))),
+            "before_exists": before_exists,
+            "before_sha256": sha256_hex(target.read_text(encoding="utf-8")) if before_exists else None,
+        }
 
     def probe_write_file(args: dict[str, Any], meta: dict[str, Any]) -> ProbeResult:
         rel_path = str(args.get("path", ""))
         expected = meta.get("expected_sha256") or sha256_hex(str(args.get("content", "")))
         target = _resolve_in_workspace(root, rel_path)
-        if not target.exists():
-            return ProbeResult("not_applied", f"{rel_path} does not exist yet")
-        actual = sha256_hex(target.read_text(encoding="utf-8"))
-        if actual == expected:
+        exists = target.exists()
+        try:
+            actual = sha256_hex(target.read_text(encoding="utf-8")) if exists else None
+        except (OSError, UnicodeError):
+            return ProbeResult("conflict", f"{rel_path} could not be inspected during recovery")
+        if exists and actual == expected:
             return ProbeResult("applied", f"Wrote {len(str(args.get('content', '')))} chars to {rel_path}")
-        return ProbeResult("not_applied", f"{rel_path} hash differs from expected")
+        if "before_exists" not in meta:
+            return ProbeResult("conflict", f"{rel_path} has no prior snapshot; human review required")
+        before_exists = meta["before_exists"]
+        if before_exists is False and not exists:
+            return ProbeResult("not_applied", f"{rel_path} remains absent")
+        if before_exists is True and exists and meta.get("before_sha256") == actual:
+            return ProbeResult("not_applied", f"{rel_path} still matches the prior snapshot")
+        return ProbeResult("conflict", f"{rel_path} changed since the prior snapshot; human review required")
 
     def edit_file(path: str, old_text: str, new_text: str) -> str:
         target = _resolve_in_workspace(root, path)
@@ -175,7 +279,9 @@ def register_builtin_tools(
             stdout, stderr = process.communicate(timeout=timeout_s)
             output = (stdout + stderr).strip()
             if process.returncode != 0:
-                return f"Error: exit status {process.returncode}\n{output}"
+                # A nonzero exit is a failed tool result, but may still have
+                # produced side effects; bash remains unsafe and is not retried.
+                raise RuntimeError(f"exit status {process.returncode}\n{output[:50_000]}")
             return output[:50_000] if output else "(no output)"
         except subprocess.TimeoutExpired as exc:
             _stop_process_group(process)
@@ -187,12 +293,15 @@ def register_builtin_tools(
     registry.register(
         ToolSpec(
             name="read_file",
-            description="Read UTF-8 text file contents within workspace.",
+            description="Read UTF-8 text within workspace; offset is a 1-based line, limit is the maximum line count. To follow CONTINUE, pass only its cursor and the same path; do not combine cursor with offset, char_offset, or limit.",
             input_schema={
                 "type": "object",
                 "properties": {
                     "path": {"type": "string"},
                     "limit": {"type": "integer"},
+                    "offset": {"type": "integer", "minimum": 1, "description": "1-based starting line"},
+                    "char_offset": {"type": "integer", "minimum": 0, "description": "0-based character offset within starting line"},
+                    "cursor": {"type": "string", "description": "Opaque continuation cursor from a previous read_file result for this same path"},
                 },
                 "required": ["path"],
             },

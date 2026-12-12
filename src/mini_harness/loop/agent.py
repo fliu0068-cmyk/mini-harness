@@ -8,7 +8,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-from mini_harness.context.compactor import ContextStrategy, FullHistoryStrategy
+from mini_harness.context.compactor import CacheStableStrategy, ContextStrategy, FullHistoryStrategy
 from mini_harness.hooks.manager import HookManager
 from mini_harness.loop.llm import LLMClient
 from mini_harness.storage.faults import FaultInjector
@@ -95,6 +95,19 @@ class AgentHarness:
         self.model_name = model_name
         self.provider_name = provider_name
 
+    def _execute_tool(self, name: str, args: dict[str, Any]) -> tuple[bool, str]:
+        strategy = self.context_strategy
+        threshold = strategy.artifact_threshold_chars if isinstance(strategy, CacheStableStrategy) else None
+        artifact_root = strategy.artifact_store.base_dir.resolve() if isinstance(strategy, CacheStableStrategy) else None
+        with self.tools.read_page_policy(threshold, artifact_root):
+            return self.tools.execute(name, args)
+
+    @staticmethod
+    def _preserve_pagination_error(name: str, succeeded: bool, output: str) -> bool:
+        return not succeeded and name == "read_file" and output.startswith(
+            "Error: ValueError: read_file artifact threshold is too small for a continuation cursor"
+        )
+
     def _process_and_extract_artifact(
         self,
         session_id: str,
@@ -167,8 +180,17 @@ class AgentHarness:
             if side_effect == "keyed-idempotent":
                 probe_res = self.tools.probe(tool_name, args, probe_meta)
                 if probe_res.status == "applied":
+                    # The original result was lost during the interruption.  Make
+                    # the probe's conclusion visible without claiming the task is
+                    # correct or reproducing potentially sensitive tool arguments.
+                    recovery_result = (
+                        f"{probe_res.detail}\n"
+                        "[Recovery: the tool's effect was verified as already applied; "
+                        "this tool call was not executed again during recovery. "
+                        "Verify the current state and task requirements before further changes.]"
+                    )
                     processed, apath, abytes, asha = self._process_and_extract_artifact(
-                        session_id, call_id, tool_name, probe_res.detail, blocked=False
+                        session_id, call_id, tool_name, recovery_result, blocked=False
                     )
                     self.store.tx6_record_tool_result(
                         session_id=session_id,
@@ -182,16 +204,10 @@ class AgentHarness:
                     )
                     return "succeeded", processed
                 if probe_res.status == "conflict":
-                    msg = f"Error: conflict during recovery probe: {probe_res.detail}"
-                    self.store.tx6_record_tool_result(
-                        session_id=session_id,
-                        turn_id=turn_id,
-                        call_id=call_id,
-                        new_status="failed",
-                        result_text=msg,
-                        error_text=msg,
-                    )
-                    return "failed", msg
+                    # An uncertain side effect requires a human decision for
+                    # every keyed tool, including custom and legacy tools.
+                    self.store.mark_waiting_human(session_id, turn_id, call_id=call_id, reason=probe_res.detail)
+                    return "waiting_human", ""
                 # not_applied -> fall through to execute once (unknown -> executing)
             # idempotent or keyed-idempotent(not_applied): proceed to execute
             return self._run_tool_with_tx5_tx6(session_id, turn_id, call_id, tc_req, side_effect, probe_meta)
@@ -228,7 +244,11 @@ class AgentHarness:
             if self.fault_injector is not None:
                 self.fault_injector.maybe_crash("after_intent_before_exec")
 
-            return self._run_tool_with_tx5_tx6(session_id, turn_id, call_id, tc_req, side_effect, probe_meta)
+            # TX-3 metadata may precede earlier calls in the same turn. Capture
+            # file tool state immediately before TX-5 instead; unknown calls
+            # above must retain their previously persisted execution snapshot.
+            initial_meta = None if tool_name in {"write_file", "edit_file"} else probe_meta
+            return self._run_tool_with_tx5_tx6(session_id, turn_id, call_id, tc_req, side_effect, initial_meta)
 
         return "failed", f"Unexpected tool call status: {status}"
 
@@ -257,7 +277,7 @@ class AgentHarness:
             try:
                 if self.fault_injector is not None:
                     self.fault_injector.maybe_timeout("tool_timeout")
-                succeeded, raw_output = self.tools.execute(tc_req.name, tc_req.input)
+                succeeded, raw_output = self._execute_tool(tc_req.name, tc_req.input)
                 break
             except TimeoutError as exc:
                 if side_effect == "idempotent" and attempts_left > 0:
@@ -300,19 +320,11 @@ class AgentHarness:
                         )
                         return "succeeded", processed
                     if probe_res.status == "conflict":
-                        msg = f"Error: timeout probe conflict: {probe_res.detail}"
-                        self.store.tx6_record_tool_result(
-                            session_id=session_id,
-                            turn_id=turn_id,
-                            call_id=call_id,
-                            new_status="failed",
-                            result_text=msg,
-                            error_text=msg,
-                        )
-                        return "failed", msg
+                        self.store.mark_waiting_human(session_id, turn_id, call_id=call_id, reason=probe_res.detail)
+                        return "waiting_human", ""
                     # not_applied -> safe single replay
                     self.store.tx5_mark_executing(call_id, probe_meta=probe_meta)
-                    succeeded, raw_output = self.tools.execute(tc_req.name, tc_req.input)
+                    succeeded, raw_output = self._execute_tool(tc_req.name, tc_req.input)
                     break
                 # unsafe timeout -> unknown + waiting_human (C3 / F9)
                 self.store.tx6_record_tool_result(
@@ -330,7 +342,8 @@ class AgentHarness:
             self.fault_injector.maybe_crash("after_tool_before_tx6")
 
         processed, apath, abytes, asha = self._process_and_extract_artifact(
-            session_id, call_id, tc_req.name, raw_output, blocked=False
+            session_id, call_id, tc_req.name, raw_output,
+            blocked=self._preserve_pagination_error(tc_req.name, succeeded, raw_output)
         )
         final_status = "succeeded" if succeeded else "failed"
         self.store.tx6_record_tool_result(
@@ -573,13 +586,14 @@ class AgentHarness:
                     tstatus, out_text = self._execute_persisted_call(session_id, turn_id, row)
                     if tstatus == "waiting_human":
                         blocked_on_human = True
-                        waiting_calls.append(row)
+                        waiting_calls.append(next(r for r in self.store.get_turn_tool_calls(turn_id) if r["call_id"] == row["call_id"]))
                         break
                     tool_results.append(
                         {
                             "type": "tool_result",
                             "tool_use_id": str(row["tool_use_id"]),
                             "content": out_text,
+                            **({"is_error": True} if tstatus in {"failed", "blocked_by_hook"} else {}),
                         }
                     )
                 if blocked_on_human:
@@ -684,13 +698,14 @@ class AgentHarness:
                     tstatus, out_text = self._execute_persisted_call(session_id, turn_id, row)
                     if tstatus == "waiting_human":
                         blocked_on_human = True
-                        waiting_calls.append(row)
+                        waiting_calls.append(next(r for r in self.store.get_turn_tool_calls(turn_id) if r["call_id"] == row["call_id"]))
                         break
                     tool_results.append(
                         {
                             "type": "tool_result",
                             "tool_use_id": str(row["tool_use_id"]),
                             "content": out_text,
+                            **({"is_error": True} if tstatus in {"failed", "blocked_by_hook"} else {}),
                         }
                     )
                 if blocked_on_human:
@@ -725,24 +740,26 @@ class AgentHarness:
                                 "type": "tool_result",
                                 "tool_use_id": call.id,
                                 "content": processed,
+                                "is_error": True,
                             }
                         )
                         continue
 
-                    succeeded, raw_output = self.tools.execute(call.name, call.input)
+                    succeeded, raw_output = self._execute_tool(call.name, call.input)
                     self.hooks.fire_post_tool(call, succeeded, raw_output)
                     processed = self.context_strategy.process_tool_result(
                         session_id=session_id,
                         call_id=call.id,
                         tool_name=call.name,
                         content=raw_output,
-                        blocked=False,
+                        blocked=self._preserve_pagination_error(call.name, succeeded, raw_output),
                     )
                     tool_results.append(
                         {
                             "type": "tool_result",
                             "tool_use_id": call.id,
                             "content": processed,
+                            **({"is_error": True} if not succeeded else {}),
                         }
                     )
                 history.append({"role": "user", "content": tool_results})

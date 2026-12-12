@@ -597,9 +597,12 @@ class SQLiteStore:
                 {"source": "post_tool_hook", "call_id": call_id, "error": error_text},
             )
 
-    def mark_waiting_human(self, session_id: str, turn_id: str) -> None:
+    def mark_waiting_human(self, session_id: str, turn_id: str, *, call_id: str | None = None, reason: str | None = None) -> None:
         now = utc_now_iso()
         with self._tx_immediate() as conn:
+            if call_id is not None and reason is not None:
+                conn.execute("UPDATE tool_calls SET error_text = ?, updated_at = ? WHERE call_id = ? AND status = 'unknown'", (reason, now, call_id))
+                self._append_event_in_tx(conn, session_id, turn_id, "error", {"source": "recovery_probe", "call_id": call_id, "error": reason})
             conn.execute(
                 "UPDATE turns SET status = 'waiting_human', updated_at = ? WHERE turn_id = ?",
                 (now, turn_id),
