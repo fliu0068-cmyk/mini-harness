@@ -115,6 +115,7 @@ class AgentHarness:
         tool_name: str,
         raw_output: str,
         blocked: bool = False,
+        failed: bool = False,
     ) -> tuple[str, str | None, int | None, str | None]:
         prev_count = len(self.context_strategy.stats.artifacts)
         processed = self.context_strategy.process_tool_result(
@@ -126,6 +127,8 @@ class AgentHarness:
         )
         if len(self.context_strategy.stats.artifacts) > prev_count:
             ptr = self.context_strategy.stats.artifacts[-1]
+            if failed and tool_name == "bash" and isinstance(self.context_strategy, CacheStableStrategy):
+                processed = self.context_strategy.display_failure(ptr, raw_output)
             return processed, ptr.path, ptr.bytes_len, ptr.sha256
         return processed, None, None, None
 
@@ -348,7 +351,8 @@ class AgentHarness:
 
         processed, apath, abytes, asha = self._process_and_extract_artifact(
             session_id, call_id, tc_req.name, raw_output,
-            blocked=self._preserve_pagination_error(tc_req.name, succeeded, raw_output)
+            blocked=self._preserve_pagination_error(tc_req.name, succeeded, raw_output),
+            failed=not succeeded,
         )
         final_status = "succeeded" if succeeded else "failed"
         self.store.tx6_record_tool_result(
@@ -640,6 +644,8 @@ class AgentHarness:
                 full_prefix_hash=full_hash,
             )
             resp = self.llm.complete(req)
+            if isinstance(self.context_strategy, CacheStableStrategy):
+                self.context_strategy.budget_command_result(req, resp, getattr(self.llm, "max_tokens", 4096))
 
             if self.fault_injector is not None:
                 self.fault_injector.maybe_crash("after_llm_before_tx3")
@@ -760,12 +766,10 @@ class AgentHarness:
 
                     succeeded, raw_output = self._execute_tool(call.name, call.input)
                     self.hooks.fire_post_tool(call, succeeded, raw_output)
-                    processed = self.context_strategy.process_tool_result(
-                        session_id=session_id,
-                        call_id=call.id,
-                        tool_name=call.name,
-                        content=raw_output,
+                    processed, _, _, _ = self._process_and_extract_artifact(
+                        session_id, call.id, call.name, raw_output,
                         blocked=self._preserve_pagination_error(call.name, succeeded, raw_output),
+                        failed=not succeeded,
                     )
                     tool_results.append(
                         {

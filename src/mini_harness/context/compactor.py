@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from mini_harness.context.artifacts import ArtifactPointer, ArtifactStore
-from mini_harness.types import canonical_json
+from mini_harness.types import LLMRequest, LLMResponse, canonical_json
 
 
 def estimate_messages_tokens(messages: list[dict[str, Any]]) -> int:
@@ -226,7 +226,28 @@ class CacheStableStrategy:
         self._preserved_denials: list[str] = []
         self._diagnostic_evidence: list[dict[str, Any]] = []
         self._omitted_diagnostic_count = 0
+        self._inline_bytes = 0
         self._recovery_facts: dict[str, dict[str, str]] = {}
+
+    def budget_command_result(self, request: LLMRequest, response: LLMResponse, max_output: int) -> None:
+        """Only a single fresh command can spend the remaining display budget."""
+        self._inline_bytes = 0
+        if len(response.tool_calls) != 1 or response.tool_calls[0].name != "bash":
+            return
+        # Soft estimate, not a provider token count. Leave space for framing and
+        # a reply inside a local 8K envelope, independent of the read page size.
+        ceiling = min(self.soft_token_threshold, 8192 - max_output)
+        payload = [request.system_prompt, request.tools, request.messages, response.raw_content]
+        self._inline_bytes = (ceiling - 512) * 4 - len(canonical_json(payload).encode())
+
+    def display_failure(self, pointer: ArtifactPointer, content: str) -> str:
+        """Keep the durable reference even when the entire failure fits."""
+        preview = pointer.format_pointer()
+        if 4000 < len(content) <= 8000 and self._inline_bytes > 0:
+            full = preview.split("\n", 1)[0] + "\nFull output:\n" + content
+            if len(canonical_json(full).encode()) <= self._inline_bytes:
+                return full
+        return preview
 
     def record_recovery(
         self, call_id: str, tool_name: str, status: str, *, target: str | None = None,

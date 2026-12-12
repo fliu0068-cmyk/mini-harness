@@ -39,3 +39,45 @@ def test_short_command_preview_does_not_overlap(tmp_path: Path) -> None:
     assert store.externalize("s", "a", "abcdef", head_tail=True).preview == "abcdef"
     preview = store.externalize("s", "b", "abcdefg", head_tail=True).preview
     assert preview.startswith("ab") and preview.endswith("defg")
+
+
+def test_failed_command_inline_budget_and_fallback(tmp_path: Path) -> None:
+    from mini_harness.loop import AgentHarness, MockLLMClient, ScriptedTurn
+    from mini_harness.storage import SQLiteStore
+    from mini_harness.types import ToolCallRequest
+
+    def run(label, size=5200, *, persistent=False, success=False, batch=False,
+            prompt="diagnose", limit=6000, char="x"):
+        tools = ToolRegistry()
+        register_builtin_tools(tools, tmp_path)
+        calls = [ToolCallRequest(id="run", name="bash", input={"command": "pytest"})]
+        if batch:
+            calls.append(ToolCallRequest(id="other", name="bash", input={"command": "pytest"}))
+        # Supply fixed results only. Never run a model-provided command.
+        tools.execute = lambda name, args: (success, char * 500 + "ROOT_CAUSE" + char * (size - 510))
+        llm = MockLLMClient([ScriptedTurn(tool_calls=calls), ScriptedTurn(text="done")])
+        strategy = CacheStableStrategy(tmp_path / ".artifacts", soft_token_threshold=limit)
+        store = SQLiteStore(tmp_path / "state.db") if persistent else None
+        AgentHarness(llm=llm, tools=tools, context_strategy=strategy, store=store,
+                     workdir=tmp_path).run(prompt, session_id=label)
+        block = llm.recorded_requests[1].messages[-1]["content"][0]
+        assert bool(block.get("is_error")) == (not success)
+        if size > 4000:
+            pointer = strategy.stats.artifacts[0]
+            assert "ROOT_CAUSE" in Path(pointer.path).read_text()
+            assert pointer.sha256 in block["content"]
+            if store:
+                row = store.get_session_tool_calls(label)[0]
+                assert row["artifact_sha256"] == pointer.sha256
+                assert row["result_text"] == block["content"]
+        return "ROOT_CAUSE" in block["content"]
+
+    assert run("short", 4000)
+    assert run("medium", 4001)
+    assert run("saved", 8000, persistent=True)
+    assert not run("long", 8001)
+    assert not run("batch", batch=True)
+    assert not run("success", success=True)
+    assert not run("tight", limit=1000)
+    assert not run("history", prompt="history " * 3000)
+    assert not run("unicode", 8000, char="测")
