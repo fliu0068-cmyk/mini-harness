@@ -173,44 +173,10 @@ class AgentHarness:
             status = "unknown"
 
         if status == "unknown":
-            if side_effect == "unsafe":
-                # NEVER auto-replay unsafe tools (F4c / F9).
-                self.store.mark_waiting_human(session_id, turn_id)
-                return "waiting_human", ""
-            if side_effect == "keyed-idempotent":
-                probe_res = self.tools.probe(tool_name, args, probe_meta)
-                if probe_res.status == "applied":
-                    # The original result was lost during the interruption.  Make
-                    # the probe's conclusion visible without claiming the task is
-                    # correct or reproducing potentially sensitive tool arguments.
-                    recovery_result = (
-                        f"{probe_res.detail}\n"
-                        "[Recovery: the tool's effect was verified as already applied; "
-                        "this tool call was not executed again during recovery. "
-                        "Verify the current state and task requirements before further changes.]"
-                    )
-                    processed, apath, abytes, asha = self._process_and_extract_artifact(
-                        session_id, call_id, tool_name, recovery_result, blocked=False
-                    )
-                    self.store.tx6_record_tool_result(
-                        session_id=session_id,
-                        turn_id=turn_id,
-                        call_id=call_id,
-                        new_status="succeeded",
-                        result_text=processed,
-                        artifact_path=apath,
-                        artifact_bytes=abytes,
-                        artifact_sha256=asha,
-                    )
-                    return "succeeded", processed
-                if probe_res.status == "conflict":
-                    # An uncertain side effect requires a human decision for
-                    # every keyed tool, including custom and legacy tools.
-                    self.store.mark_waiting_human(session_id, turn_id, call_id=call_id, reason=probe_res.detail)
-                    return "waiting_human", ""
-                # not_applied -> fall through to execute once (unknown -> executing)
-            # idempotent or keyed-idempotent(not_applied): proceed to execute
-            return self._run_tool_with_tx5_tx6(session_id, turn_id, call_id, tc_req, side_effect, probe_meta)
+            return self._run_tool_with_tx5_tx6(
+                session_id, turn_id, call_id, tc_req, side_effect, probe_meta,
+                attempts=row["attempt_count"], recovering=True,
+            )
 
         # 4. Normal intent path (fresh or F3 recovery)
         if status == "intent":
@@ -248,9 +214,72 @@ class AgentHarness:
             # file tool state immediately before TX-5 instead; unknown calls
             # above must retain their previously persisted execution snapshot.
             initial_meta = None if tool_name in {"write_file", "edit_file"} else probe_meta
-            return self._run_tool_with_tx5_tx6(session_id, turn_id, call_id, tc_req, side_effect, initial_meta)
+            return self._run_tool_with_tx5_tx6(
+                session_id, turn_id, call_id, tc_req, side_effect, initial_meta, attempts=row["attempt_count"],
+            )
 
         return "failed", f"Unexpected tool call status: {status}"
+
+    def _resolve_unknown(
+        self, session_id: str, turn_id: str, call_id: str, tc_req: ToolCallRequest,
+        side_effect: str, probe_meta: dict[str, Any] | None, attempts: int, max_retries: int,
+    ) -> tuple[str, str] | None:
+        """Only return None when an automatic replay is allowed."""
+        assert self.store is not None
+        if side_effect == "idempotent":
+            return None
+        if side_effect != "keyed-idempotent":
+            self.store.mark_waiting_human(session_id, turn_id)
+            return "waiting_human", ""
+
+        tool_name = tc_req.name
+        try:
+            probe_res = self.tools.probe(tool_name, tc_req.input, probe_meta)
+        except Exception as exc:
+            self.store.mark_waiting_human(
+                session_id, turn_id, call_id=call_id, reason=f"Recovery probe failed: {type(exc).__name__}"
+            )
+            return "waiting_human", ""
+        if probe_res.status == "applied":
+            # The original result was lost during the interruption.  Make
+            # the probe's conclusion visible without claiming the task is
+            # correct or reproducing potentially sensitive tool arguments.
+            replay_note = (
+                "this tool call was not executed again during recovery."
+                if attempts == 1 else f"{attempts} attempts recorded; no further replay is needed."
+            )
+            recovery_result = (
+                f"{probe_res.detail}\n"
+                "[Recovery: the tool's effect was verified as already applied; "
+                f"{replay_note} "
+                "Verify the current state and task requirements before further changes.]"
+            )
+            processed, apath, abytes, asha = self._process_and_extract_artifact(
+                session_id, call_id, tool_name, recovery_result, blocked=False
+            )
+            self.store.tx6_record_tool_result(
+                session_id=session_id,
+                turn_id=turn_id,
+                call_id=call_id,
+                new_status="succeeded",
+                result_text=processed,
+                artifact_path=apath,
+                artifact_bytes=abytes,
+                artifact_sha256=asha,
+            )
+            return "succeeded", processed
+        if probe_res.status != "not_applied":
+            self.store.mark_waiting_human(session_id, turn_id, call_id=call_id, reason=probe_res.detail)
+            return "waiting_human", ""
+        # Always probe the final attempt: an interrupted write may have succeeded.
+        if attempts >= 1 + max_retries:
+            error = f"Error: tool effect not applied after {attempts} attempts; retry limit reached"
+            self.store.tx6_record_tool_result(
+                session_id=session_id, turn_id=turn_id, call_id=call_id,
+                new_status="failed", result_text=error, error_text=error,
+            )
+            return "failed", error
+        return None
 
     def _run_tool_with_tx5_tx6(
         self,
@@ -260,28 +289,41 @@ class AgentHarness:
         tc_req: ToolCallRequest,
         side_effect: str,
         existing_probe_meta: dict[str, Any] | None,
+        *,
+        attempts: int,
+        recovering: bool = False,
     ) -> tuple[str, str]:
         assert self.store is not None
         spec = self.tools.get_spec(tc_req.name)
         max_retries = spec.max_retries if spec else 0
-        probe_meta = existing_probe_meta or self.tools.build_probe_meta(tc_req.name, tc_req.input)
+        probe_meta = existing_probe_meta
+        if not recovering and probe_meta is None:
+            probe_meta = self.tools.build_probe_meta(tc_req.name, tc_req.input)
 
-        # TX-5: mark executing + increment attempt_count
-        self.store.tx5_mark_executing(call_id, probe_meta=probe_meta)
-
-        if self.fault_injector is not None:
-            self.fault_injector.maybe_crash("during_tool_exec")
-
-        attempts_left = max_retries if side_effect == "idempotent" else 0
+        read_retries = 0
         while True:
+            if recovering:
+                resolution = self._resolve_unknown(
+                    session_id, turn_id, call_id, tc_req, side_effect, probe_meta, attempts, max_retries,
+                )
+                if resolution is not None:
+                    return resolution
+            # Read-only retries use the original executing row. Each keyed
+            # replay starts a new persisted attempt with the original snapshot.
+            if read_retries == 0:
+                self.store.tx5_mark_executing(call_id, probe_meta=probe_meta)
+                attempts += 1
+                if self.fault_injector is not None:
+                    self.fault_injector.maybe_crash("during_tool_exec")
+            recovering = False
             try:
                 if self.fault_injector is not None:
                     self.fault_injector.maybe_timeout("tool_timeout")
                 succeeded, raw_output = self._execute_tool(tc_req.name, tc_req.input)
                 break
             except TimeoutError as exc:
-                if side_effect == "idempotent" and attempts_left > 0:
-                    attempts_left -= 1
+                if side_effect == "idempotent" and read_retries < max_retries:
+                    read_retries += 1
                     continue
                 if side_effect == "idempotent":
                     err_msg = f"Error: TimeoutError: {exc}"
@@ -294,48 +336,11 @@ class AgentHarness:
                         error_text=err_msg,
                     )
                     return "failed", err_msg
-                if side_effect == "keyed-idempotent":
-                    # C3 / F8: keyed timeout MUST go to unknown -> probe!
-                    self.store.tx6_record_tool_result(
-                        session_id=session_id,
-                        turn_id=turn_id,
-                        call_id=call_id,
-                        new_status="unknown",
-                        error_text=f"TimeoutError: {exc}",
-                    )
-                    probe_res = self.tools.probe(tc_req.name, tc_req.input, probe_meta)
-                    if probe_res.status == "applied":
-                        processed, apath, abytes, asha = self._process_and_extract_artifact(
-                            session_id, call_id, tc_req.name, probe_res.detail, blocked=False
-                        )
-                        self.store.tx6_record_tool_result(
-                            session_id=session_id,
-                            turn_id=turn_id,
-                            call_id=call_id,
-                            new_status="succeeded",
-                            result_text=processed,
-                            artifact_path=apath,
-                            artifact_bytes=abytes,
-                            artifact_sha256=asha,
-                        )
-                        return "succeeded", processed
-                    if probe_res.status == "conflict":
-                        self.store.mark_waiting_human(session_id, turn_id, call_id=call_id, reason=probe_res.detail)
-                        return "waiting_human", ""
-                    # not_applied -> safe single replay
-                    self.store.tx5_mark_executing(call_id, probe_meta=probe_meta)
-                    succeeded, raw_output = self._execute_tool(tc_req.name, tc_req.input)
-                    break
-                # unsafe timeout -> unknown + waiting_human (C3 / F9)
                 self.store.tx6_record_tool_result(
-                    session_id=session_id,
-                    turn_id=turn_id,
-                    call_id=call_id,
-                    new_status="unknown",
-                    error_text=f"TimeoutError: {exc}",
+                    session_id=session_id, turn_id=turn_id, call_id=call_id,
+                    new_status="unknown", error_text=f"TimeoutError: {exc}",
                 )
-                self.store.mark_waiting_human(session_id, turn_id)
-                return "waiting_human", ""
+                recovering = True
 
         # F5 crash injection: tool already executed on disk, crash before TX-6 commits!
         if self.fault_injector is not None:
